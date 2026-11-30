@@ -43,8 +43,8 @@ def availability(app,day,party):
     try:
         result=[]
         for key,course in app.PUBLIC_COURSES.items():
-            if key!=app.bookable_course_key(day):continue
-            if datetime.fromisoformat(str(day)+'T23:00')<=datetime.now(app.concierge.JST).replace(tzinfo=None):continue
+            if not valid_start(app, day, '21:00', key):
+                continue
             for area in ('PRIVATE',):
                 rooms=('COUNTER',) if area=='COUNTER' else app.ROOMS
                 if any(app.public_party_allowed(room,party) and choose(app,c,str(day),room,party) is not None for room in rooms):
