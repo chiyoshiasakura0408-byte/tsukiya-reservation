@@ -2916,6 +2916,9 @@ class Handler(
         status=200,
         loader=True
     ):
+        email_script = '<script src="/reservation-email.js"></script>'
+        if email_script in text:
+            text = text.replace(email_script, "<script>" + (BASE / "public" / "reservation-email.js").read_text() + "</script>", 1)
         if loader and "</head>" in text and "/crab-loader.js" not in text:
             text = text.replace("</head>", "<script>" + (BASE / "public" / "crab-loader.js").read_text() + "</script></head>", 1)
         if 'aria-label="管理画面"' in text:
@@ -3516,6 +3519,18 @@ class Handler(
                     """
                 )
             ]
+
+            # Older databases may not have either optional notification table yet.
+            tables = {item[0] for item in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            by_id = {row["id"]: row for row in rows}
+            if "time_change_notices" in tables:
+                for rid, state in c.execute("SELECT reservation_id,state FROM time_change_notices WHERE channel='メール' ORDER BY id"):
+                    if rid in by_id:
+                        by_id[rid]["time_email_status"] = state
+            if "guest_email_invites" in tables:
+                for rid, state in c.execute("SELECT reservation_id,state FROM guest_email_invites"):
+                    if rid in by_id:
+                        by_id[rid]["invite_email_status"] = state
 
             for row in rows:
                 # Acquisition data is internal reporting only, not staff UI data.
