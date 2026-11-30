@@ -424,6 +424,8 @@ def con():
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )""")
+    c.execute("CREATE TABLE IF NOT EXISTS customer_unlinked_visits(reservation_id INTEGER PRIMARY KEY)")
+    c.execute("CREATE TABLE IF NOT EXISTS customer_merge_keys(match_key TEXT PRIMARY KEY, customer_id INTEGER NOT NULL)")
     booking_blocks.schema(c)
     business_cards.init(c)
     tablecheck_import.schema(c)
@@ -455,13 +457,15 @@ def customer_match_key(row):
 def link_reservation_customer(c, rid):
     """Link an eligible reservation inside the caller's write transaction."""
     row = c.execute("""SELECT id,guest_name,phone,email FROM reservations
-        WHERE id=? AND customer_id IS NULL AND (source!='WEB_CARD' OR status='CONFIRMED')
+        WHERE id=? AND customer_id IS NULL AND id NOT IN (SELECT reservation_id FROM customer_unlinked_visits) AND (source!='WEB_CARD' OR status='CONFIRMED')
         AND (course_name IS NULL OR course_name NOT LIKE '決済テスト%')""", (rid,)).fetchone()
     if not row:
         return
 
     key = customer_match_key(row)
     customer = c.execute("SELECT id FROM customers WHERE match_key=?", (key,)).fetchone()
+    if not customer:
+        customer = c.execute("SELECT customer_id AS id FROM customer_merge_keys WHERE match_key=?", (key,)).fetchone()
     if not customer:
         # Imported profiles may have only one of the booking's contact fields.
         name = tablecheck_import.norm_name(row["guest_name"])
@@ -490,13 +494,67 @@ def link_reservation_customer(c, rid):
     c.execute("UPDATE reservations SET customer_id=? WHERE id=?", (customer["id"], rid))
 
 
+def manage_customer(c, source_id, action, data):
+    source = c.execute("SELECT * FROM customers WHERE id=?", (source_id,)).fetchone()
+    if not source or not isinstance(data, dict):
+        raise ValueError("対象の顧客を開き直してください")
+    related = ("business_cards", "tablecheck_customer_imports", "customer_booking_block_audit", "customer_merge_keys")
+    if action == "delete":
+        c.execute("""INSERT OR IGNORE INTO customer_unlinked_visits
+                     SELECT id FROM reservations WHERE customer_id=?""", (source_id,))
+        c.execute("UPDATE reservations SET customer_id=NULL WHERE customer_id=?", (source_id,))
+        for table in related:
+            c.execute(f"DELETE FROM {table} WHERE customer_id=?", (source_id,))
+    else:
+        target_id = data.get("target_id")
+        if type(target_id) is not int or source_id == target_id:
+            raise ValueError("別の統一先を選んでください")
+        target = c.execute("SELECT * FROM customers WHERE id=?", (target_id,)).fetchone()
+        if not target:
+            raise ValueError("統一先が見つかりません")
+        memo = [target["note"], source["note"]]
+        values = {}
+        for key in ("name", "company_name", "receipt_name", "phone", "email", "allergies",
+                    "disliked_foods", "preferred_seat", "preferred_drinks", "preferred_crab",
+                    "return_transport", "alcohol_service", "soft_drink_only"):
+            a, b = target[key], source[key]
+            values[key] = a or b
+            if a and b and a != b:
+                if key in ("allergies", "disliked_foods", "preferred_seat", "preferred_drinks", "preferred_crab", "return_transport"):
+                    values[key] = a + "／" + b
+                elif key == "alcohol_service":
+                    values[key] = "不可"
+                elif key == "soft_drink_only":
+                    values[key] = "1"
+                else:
+                    memo.append("統一元 " + key + " " + b)
+        values["note"] = "\n".join(dict.fromkeys(x for x in memo if x))
+        values["updated_at"] = now_iso()
+        c.execute("UPDATE customers SET " + ",".join(k+"=?" for k in values) + " WHERE id=?",
+                  (*values.values(), target_id))
+        blocks = list(c.execute("SELECT * FROM customer_booking_blocks WHERE customer_id IN (?,?) ORDER BY active DESC, updated_at DESC", (source_id, target_id)))
+        if blocks:
+            first = blocks[0]
+            identifiers = set().union(*(json.loads(b["identifiers"]) for b in blocks))
+            for profile in (source, target):
+                identifiers.update(booking_blocks.keys(profile["phone"], profile["email"]))
+            c.execute("INSERT OR REPLACE INTO customer_booking_blocks VALUES(?,?,?,?,?,?)",
+                      (target_id, first["active"], first["reason"], json.dumps(sorted(identifiers)),
+                       max(b["version"] for b in blocks)+1, now_iso()))
+        for table in (*related, "reservations"):
+            c.execute(f"UPDATE {table} SET customer_id=? WHERE customer_id=?", (target_id, source_id))
+        c.execute("INSERT OR REPLACE INTO customer_merge_keys VALUES(?,?)", (source["match_key"], target_id))
+    c.execute("DELETE FROM customer_booking_blocks WHERE customer_id=?", (source_id,))
+    c.execute("DELETE FROM customers WHERE id=?", (source_id,))
+
+
 def sync_customers(c):
     """Link legacy and new bookings without merging people on a shared phone alone."""
     c.execute("BEGIN IMMEDIATE")
     try:
         c.execute("UPDATE reservations SET customer_id=NULL WHERE customer_id IS NOT NULL AND course_name LIKE '決済テスト%'")
         for row in c.execute("""SELECT id FROM reservations
-            WHERE customer_id IS NULL AND (source!='WEB_CARD' OR status='CONFIRMED')
+            WHERE customer_id IS NULL AND id NOT IN (SELECT reservation_id FROM customer_unlinked_visits) AND (source!='WEB_CARD' OR status='CONFIRMED')
             AND (course_name IS NULL OR course_name NOT LIKE '決済テスト%')
             ORDER BY id""").fetchall():
             link_reservation_customer(c, row["id"])
@@ -4361,6 +4419,25 @@ class Handler(
             except (ValueError, TypeError) as exc:
                 c.rollback()
                 return self.send_json({"error": str(exc)}, 400)
+            finally:
+                c.close()
+
+        manage = re.fullmatch(r"/api/customers/(\d+)/(delete|merge)", p)
+        if manage:
+            if not self.auth():
+                return self.send_json({"error": "unauthorized"}, 401)
+            if self.headers.get("X-Tsukiya-Action") != "customer-management" or (APP_BASE_URL and self.headers.get("Origin") != APP_BASE_URL.rstrip('/')):
+                return self.send_json({"error": "顧客管理画面を開き直してください"}, 403)
+            c = con()
+            try:
+                data = self.read_json()
+                c.execute("BEGIN IMMEDIATE")
+                manage_customer(c, int(manage[1]), manage[2], data)
+                c.commit()
+                return self.send_json({"ok": True})
+            except (ValueError, sqlite3.IntegrityError) as exc:
+                c.rollback()
+                return self.send_json({"error": str(exc)}, 409)
             finally:
                 c.close()
 
