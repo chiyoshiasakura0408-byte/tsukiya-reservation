@@ -72,12 +72,12 @@ main{max-width:1450px;margin:auto;padding:16px}.pages{display:flex;flex-wrap:wra
   min-width: 0;
 }
 #bookingLinkForm label { font-size: 16px; font-weight: 600; }
-#bookingLinkDate, #bookingLinkPhone, #sendBookingLinkButton {
+#pickBookingDate, #bookingLinkPhone, #sendBookingLinkButton {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
 }
-#bookingLinkDate, #bookingLinkPhone {
+#pickBookingDate, #bookingLinkPhone {
   min-height: 52px;
   padding: 8px 12px;
   font-size: 22px;
@@ -97,8 +97,13 @@ main{max-width:1450px;margin:auto;padding:16px}.pages{display:flex;flex-wrap:wra
 </div><section class="card block-card" id="blockCard" hidden><div class="toolbar"><strong id="blockTitle">席ブロック</strong><span id="blockSelection" class="hint">空席をタップまたはドラッグして選択</span><button id="createBlock" onclick="createBlocks()" disabled>登録</button><button id="removeBlock" onclick="removeBlock()" hidden>ブロック解除</button><button type="button" onclick="closeBlockControls()">席ブロックを終了</button></div><input id="blockNote" placeholder="理由・メモ（任意）" maxlength="200" aria-label="ブロックの理由"></section></div>
 <section class="card phone-card" id="phoneCard"><div id="reservationDetail" hidden></div><div id="phoneForm"><div class="section-heading"><h2 id="entryTitle">予約URLのSMS送信</h2><button onclick="togglePhone(false)" aria-label="予約URLのSMS送信を閉じる">✕</button></div><div id="entryFields"><div class="entry-modes" role="group" aria-label="予約方法"><button type="button" id="directEntryMode" aria-pressed="false" onclick="switchEntryMode('direct')">直接予約</button><button type="button" id="phoneEntryMode" aria-pressed="true" onclick="switchEntryMode('phone')">予約URLをSMS送信</button></div><form id="bookingLinkForm" onsubmit="sendBookingLink(event)">
 <p style="margin:0;line-height:1.6">📞当日・翌日のご予約はお電話で承ります。翌々日以降は、ご指定日の予約URLをSMSでお送りします。</p>
-<label for="bookingLinkDate">予約日</label>
-<input id="bookingLinkDate" type="date" required>
+<label for="pickBookingDate">予約日</label>
+<input id="bookingLinkDate" type="hidden">
+<button id="pickBookingDate" type="button" aria-expanded="false" aria-controls="bookingDatePicker">予約日を選択</button>
+<div id="bookingDatePicker" hidden>
+  <div><button type="button" id="bookingPrevMonth" aria-label="前の月">‹</button> <strong id="bookingMonth"></strong> <button type="button" id="bookingNextMonth" aria-label="次の月">›</button></div>
+  <div id="bookingDays" style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center"></div>
+</div>
 <label for="bookingLinkPhone">お客様の携帯電話番号</label>
 <input id="bookingLinkPhone" type="tel" autocomplete="off" required>
 <button id="sendBookingLinkButton" type="submit">予約URLをSMSで送信</button>
@@ -768,12 +773,58 @@ function openNearDateEntry(){
   syncFromForm();
   return true;
 }
-$('bookingLinkDate').addEventListener('change', openNearDateEntry);
+const bookingTokyoDate = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'});
+let bookingMonthDate;
+function closeBookingPicker(){
+  $('bookingDatePicker').hidden=true;
+  $('pickBookingDate').setAttribute('aria-expanded','false');
+}
+function renderBookingMonth(){
+  const today=bookingTokyoDate.format(new Date());
+  const year=bookingMonthDate.getUTCFullYear(), month=bookingMonthDate.getUTCMonth();
+  const prefix=bookingMonthDate.toISOString().slice(0,7);
+  $('bookingMonth').textContent=year+'年'+(month+1)+'月';
+  $('bookingPrevMonth').disabled=prefix<=today.slice(0,7);
+  const grid=$('bookingDays');
+  grid.replaceChildren();
+  for(const label of '日月火水木金土'){
+    const cell=document.createElement('span');cell.textContent=label;grid.append(cell);
+  }
+  for(let i=0;i<bookingMonthDate.getUTCDay();i++)grid.append(document.createElement('span'));
+  const count=new Date(Date.UTC(year,month+1,0)).getUTCDate();
+  for(let day=1;day<=count;day++){
+    const date=prefix+'-'+String(day).padStart(2,'0');
+    const button=document.createElement('button');
+    button.type='button';button.textContent=String(day);button.disabled=date<today;
+    button.setAttribute('aria-label',date);
+    button.addEventListener('click',()=>{
+      $('bookingLinkDate').value=date;
+      closeBookingPicker();
+      const direct=openNearDateEntry();
+      $('pickBookingDate').textContent=direct?'予約日を選択':date;
+    });
+    grid.append(button);
+  }
+}
+$('pickBookingDate').onclick=()=>{
+  if(!$('bookingDatePicker').hidden){closeBookingPicker();return}
+  const date=$('bookingLinkDate').value||bookingTokyoDate.format(new Date());
+  bookingMonthDate=new Date(date.slice(0,7)+'-01T00:00:00Z');
+  renderBookingMonth();
+  $('bookingDatePicker').hidden=false;
+  $('pickBookingDate').setAttribute('aria-expanded','true');
+};
+for(const [id,step] of [['bookingPrevMonth',-1],['bookingNextMonth',1]]){
+  $(id).onclick=()=>{bookingMonthDate.setUTCMonth(bookingMonthDate.getUTCMonth()+step);renderBookingMonth()};
+}
 function isSameDayEntry(){return $('visitDate').value===japanToday}
 async function sendBookingLink(event){
   event.preventDefault();
   const button=$('sendBookingLinkButton'), input=$('bookingLinkPhone'), status=$('bookingLinkStatus');
   if(button.disabled||entryMode!=='phone'||openNearDateEntry())return;
+  if(!$('bookingLinkDate').value){status.textContent='予約日を選択してください。';$('pickBookingDate').focus();return}
+  $('pickBookingDate').disabled=true;
+  closeBookingPicker();
   button.disabled=true;
   const dateInput=$('bookingLinkDate'), visitDate=dateInput.value;
   dateInput.disabled=true;
@@ -784,9 +835,10 @@ async function sendBookingLink(event){
     if(!result.accepted)throw Error('SMSの送信受付を確認できませんでした。');
     status.textContent=`${visitDate}の予約URLのSMS送信を受け付けました。`;
     dateInput.value='';
+    $('pickBookingDate').textContent='予約日を選択';
     input.value='';
   }catch(error){status.textContent=error.message}
-  finally{button.disabled=false;input.readOnly=false;dateInput.disabled=false}
+  finally{button.disabled=false;input.readOnly=false;dateInput.disabled=false;$('pickBookingDate').disabled=false}
 }
 function refreshEntryMode(){
   const direct=entryMode==='direct';
