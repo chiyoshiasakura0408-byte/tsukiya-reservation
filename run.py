@@ -2230,10 +2230,12 @@ def change_direct_party(c, rid, data):
     pending_bank = bool(r and r["payment_method"] == "BANK" and r["status"] == "PENDING"
                         and not r["payment_source"] and not r["square_order_id"])
     direct = bool(r and r["source"] == "DIRECT" and r["status"] == "CONFIRMED")
-    counter_meals = bool(direct and r["seating_area"] == "COUNTER"
-                         and r["special_meal_count"] == r["party_size"])
-    charter = counter_meals and bool(r["counter_charter"])
-    if not r or not (direct or pending_bank) or ((r["vip_through"] and not charter) or (r["special_meal_count"] is not None and not counter_meals)) or r["square_invoice_id"] or r["payment_confirmed_at"] or r["source"] == web_checkout.SOURCE:
+    special = bool(direct and r["special_meal_count"] is not None)
+    charter = bool(special and r["counter_charter"] and r["seating_area"] == "COUNTER")
+    through_room = bool(direct and r["vip_through"] and r["seating_area"] in ROOMS)
+    if (not (direct or pending_bank) or (r["vip_through"] and not (through_room or charter))
+            or (r["special_meal_count"] is not None and not special)
+            or r["square_invoice_id"] or r["payment_confirmed_at"] or r["source"] == web_checkout.SOURCE):
         raise ValueError("この予約は人数変更の対象外です")
     if data.get("expected_party_size") != r["party_size"] or data.get("expected_visit_at") != r["visit_at"] or data.get("expected_amount") != r["amount"]:
         raise ValueError("予約が更新されています。再読み込みしてください")
@@ -2242,23 +2244,36 @@ def change_direct_party(c, rid, data):
         raise ValueError("人数を確認してください")
     if parse_dt(r["visit_at"]) <= datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None):
         raise ValueError("過去の予約は変更できません")
-    if not r["party_size"] or int(r["amount"]) % r["party_size"]:
+    previous_meals = r["special_meal_count"] if special else r["party_size"]
+    meals = data.get("meal_count", party) if special else party
+    if special and "meal_count" not in data and previous_meals != r["party_size"]:
+        raise ValueError("変更後の料理数を入力してください")
+    if type(meals) is not int or not 1 <= meals <= party:
+        raise ValueError("料理数は1以上、来店人数以下で入力してください")
+    if not previous_meals or int(r["amount"]) % previous_meals:
         raise ValueError("1名様の料金を確認してください")
-    if counter_meals and party < 2:
-        raise ValueError("カウンターの人数は2名以上で入力してください")
-    if charter:
-        if not 2 <= party <= COUNTER_CAPACITY:
-            raise ValueError("カウンター貸切の人数は2〜8名で入力してください")
-    else:
-        ok, message = availability_check(c, r["seating_area"], r["visit_at"], party, r["counter_round"], int(r["duration_minutes"] or 150), rid,
-                                         allow_custom_start=bool(r["seating_area"] in ROOMS), restore_existing=pending_bank or counter_meals,
-                                         special_slot=counter_meals)
+    if (special or through_room) and party < 2:
+        raise ValueError("来店人数は2名以上で入力してください")
+    if not charter:
+        visit = r["visit_at"]
+        duration = int(r["duration_minutes"] or 150)
+        if through_room:
+            start, duration = private_reservation_window(r)
+            visit = start.isoformat(timespec="minutes")
+        ok, message = availability_check(
+            c, r["seating_area"], visit, party, r["counter_round"], duration, rid,
+            allow_custom_start=r["seating_area"] in ROOMS,
+            restore_existing=pending_bank or special or through_room,
+            special_slot=special or through_room,
+            allow_room_exception=direct and r["seating_area"] == "PRIVATE3",
+        )
         if not ok:
             raise ValueError(message)
-    amount = int(r["amount"]) // r["party_size"] * party
-    if party != r["party_size"]:
-        note = (r["guest_note"] or "") + f"\n【人数変更】{r['party_size']}名 → {party}名（料理代 {r['amount']}円 → {amount}円）"
-        c.execute("UPDATE reservations SET party_size=?,special_meal_count=?,amount=?,guest_note=?,updated_at=? WHERE id=?", (party, party if counter_meals else r["special_meal_count"], amount, note, now_iso(), rid))
+    amount = int(r["amount"]) // previous_meals * meals
+    if party != r["party_size"] or meals != previous_meals:
+        note = (r["guest_note"] or "") + f"\n【人数変更】{r['party_size']}名 → {party}名（料理 {previous_meals}人前 → {meals}人前、料理代 {r['amount']}円 → {amount}円）"
+        c.execute("UPDATE reservations SET party_size=?,special_meal_count=?,amount=?,guest_note=?,updated_at=? WHERE id=?",
+                  (party, meals if special else None, amount, note, now_iso(), rid))
     return {"ok": True, "party_size": party, "amount": amount}
 
 

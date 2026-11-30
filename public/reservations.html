@@ -300,7 +300,19 @@ function detailAction(label,contents,id=''){
  if(!contents)return '';
  return `<details class="detail-action" ${id?'id="'+id+'"':''}><summary>${label}</summary>${contents}</details>`;
 }
-function directPartyEditor(r){return (r.source==='DIRECT'&&r.status==='CONFIRMED'&&!r.customer_party_change&&((!r.vip_through&&r.special_meal_count==null)||((!r.vip_through||r.counter_charter)&&r.seating_area==='COUNTER'&&r.special_meal_count===r.party_size))&&!r.square_invoice_id&&!r.payment_confirmed_at?`<div id="partyChangeFields"><label for="changePartySize">変更後の人数</label><input id="changePartySize" type="number" min="${r.special_meal_count!=null?2:1}" max="8" step="1" value="${Number(r.party_size)}"><p>現在の1名料金でお料理代を再計算します。減員時のキャンセル料は別途ご確認ください。</p><button onclick="changePartySize(${Number(r.id)},this)">人数変更を保存</button></div><p role="status" id="changePartyMessage"></p>`:'')}
+function directPartyEditor(r){
+ const special=r.special_meal_count!=null;
+ if(r.source!=='DIRECT'||r.status!=='CONFIRMED'||r.customer_party_change||r.square_invoice_id||r.payment_confirmed_at)return '';
+ const min=special||r.vip_through?2:1;
+ return `<div id="partyChangeFields"><label for="changePartySize">変更後の来店人数</label><input id="changePartySize" type="number" min="${min}" max="8" step="1" value="${Number(r.party_size)}" ${special?'oninput="suggestMealCount(this)"':''}>${special?`<label for="changeMealCount">変更後の料理数（人前）</label><input id="changeMealCount" data-seats-only="${Number(r.party_size)-Number(r.special_meal_count)}" type="number" min="1" max="${Number(r.party_size)}" value="${Number(r.special_meal_count)}"><p>食事なしのお子様は来店人数に含めてください。</p>`:''}<p>現在の1名料金でお料理代を再計算します。減員時のキャンセル料は別途ご確認ください。</p><button type="button" onclick="changePartySize(${Number(r.id)},this)">人数変更を保存</button></div><p role="status" id="changePartyMessage"></p>`;
+}
+function suggestMealCount(input){
+ const meals=$('changeMealCount'), party=Number(input.value);
+ if(Number.isInteger(party)&&party>=2&&party<=8){
+   meals.max=party;
+   meals.value=Math.max(1,party-Number(meals.dataset.seatsOnly));
+ }
+}
 function customerPartyInfo(r){const ch=r.customer_party_change;return (ch?`<p>お客様による人数変更：${Number(ch.old_party)}名 → ${Number(ch.new_party)}名<br>減員キャンセル料累計 ${yen(ch.fee_total)}${ch.state==='OPEN'?`<br>${ch.balance>0?'追加入金待ち':'返金対応待ち'} ${yen(Math.abs(ch.balance))}（決済管理で精算を確認）`:''}</p>`:'')}
 function pendingBankPartyEditor(r){
  if(r.customer_party_change||r.payment_method!=='BANK'||r.status!=='PENDING'||r.payment_source||r.payment_confirmed_at||r.square_invoice_id||r.square_order_id||r.source==='WEB_CARD'||r.vip_through)return '';
@@ -550,7 +562,25 @@ async function submitRoomBatch(id,preview){
   }
 }
 async function changeStartTime(id,button){const r=reservations.find(x=>Number(x.id)===id);if(!r)return;button.disabled=true;try{const result=await api(`/api/reservations/${id}/time`,{method:'POST',headers:{'Content-Type':'application/json','X-Tsukiya-Action':'change-time'},body:JSON.stringify({time:$('reservationTimeInput').value,expected_visit_at:r.visit_at})});await load();showSeatDetail(id);$('changeTimeMessage').closest('details').open=true;$('changeTimeMessage').textContent=result.notification||'開始時刻を変更しました。'}catch(e){$('changeTimeMessage').textContent=e.message;button.disabled=false}}
-async function changePartySize(id,button){const r=reservations.find(x=>Number(x.id)===id);if(!r)return;const party=Number($('changePartySize').value);if(!Number.isInteger(party)||party<1||party>8){$('changePartyMessage').textContent='人数を確認してください';return}const amount=Number(r.amount)/Number(r.party_size)*party;if(!confirm(`${r.guest_name}様：${r.party_size}名 → ${party}名、お料理代 ${yen(r.amount)} → ${yen(amount)} に変更しますか？減員時のキャンセル料は別途ご確認ください。`))return;button.disabled=true;try{await api(`/api/reservations/${id}/party`,{method:'POST',headers:{'X-Tsukiya-Action':'change-time'},body:JSON.stringify({party_size:party,expected_party_size:r.party_size,expected_visit_at:r.visit_at,expected_amount:r.amount})});await load();showSeatDetail(id);$('changePartyMessage').textContent='人数とお料理代を変更しました。'}catch(e){$('changePartyMessage').textContent=e.message;button.disabled=false}}
+async function changePartySize(id,button){
+ const r=reservations.find(x=>Number(x.id)===id);
+ if(!r)return;
+ const input=$('changePartySize'), party=Number(input.value);
+ const mealInput=$('changeMealCount'), meals=mealInput?Number(mealInput.value):party;
+ const status=$('changePartyMessage');
+ if(!input.value||!input.checkValidity()){status.textContent='来店人数を確認してください';return}
+ if(!Number.isInteger(meals)||meals<1||meals>party){status.textContent='料理数は1以上、来店人数以下で入力してください';return}
+ const amount=Number(r.amount)/Number(mealInput?r.special_meal_count:r.party_size)*meals;
+ const mealSummary=mealInput?`、料理 ${r.special_meal_count}人前 → ${meals}人前`:'';
+ if(!confirm(`${r.guest_name}様：${r.party_size}名 → ${party}名${mealSummary}、お料理代 ${yen(r.amount)} → ${yen(amount)} に変更しますか？減員時のキャンセル料は別途ご確認ください。`))return;
+ button.disabled=true;
+ try{
+   const data={party_size:party,expected_party_size:r.party_size,expected_visit_at:r.visit_at,expected_amount:r.amount};
+   if(mealInput)data.meal_count=meals;
+   await api(`/api/reservations/${id}/party`,{method:'POST',headers:{'X-Tsukiya-Action':'change-time'},body:JSON.stringify(data)});
+   await load();showSeatDetail(id);$('changePartyMessage').textContent='人数とお料理代を保存しました。';
+ }catch(e){status.textContent=e.message;button.disabled=false}
+}
 async function cancelSeatReservation(id,button){const r=reservations.find(x=>Number(x.id)===id);if(!r||!confirm(`${r.guest_name}様の予約をキャンセルしますか？席を空け、未決済のSquare請求書は停止します。4日前までのSquareカード決済は朝倉の承認後に返金します。3日前からは100％のキャンセル料となります。`))return;button.disabled=true;try{await api(`/api/reservations/${id}/cancel`,{method:'POST'});closeSeatDetail();await load();$('status').textContent='予約をキャンセルしました。返金対象額がある場合は返金手続きを受け付けました。'}catch(e){$('cancelSeatMessage').textContent=e.message;button.disabled=false}}
 function receiptLinks(r){return (r.receipts||[]).map(x=>`<p><strong>伝票売上：${yen(x.sales)}</strong> <a href="${escapeHtml(x.imageUrl)}" target="_blank" rel="noopener noreferrer">原本写真を確認</a></p>`).join('')}
 function closeSeatDetail(){$('reservationDetail').hidden=true;$('phoneForm').hidden=false;$('phoneCard').scrollTop=0}
