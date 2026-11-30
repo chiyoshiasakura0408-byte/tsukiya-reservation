@@ -108,7 +108,7 @@ main{max-width:1450px;margin:auto;padding:16px}.pages{display:flex;flex-wrap:wra
 <input id="bookingLinkPhone" type="tel" autocomplete="off" required>
 <button id="sendBookingLinkButton" type="submit">予約URLをSMSで送信</button>
 <p id="bookingLinkStatus" role="status"></p>
-</form><div id="directContext" class="direct-context" hidden><strong>直接予約・当日精算</strong><p>前受け請求は送りません。メール登録時は確定メールを送信し、未登録時は店内管理用として予約を確定します。</p><label for="customerSearch">顧客検索（名前・電話番号・メール）</label><input id="customerSearch" type="search" oninput="searchDirectCustomers()" autocomplete="off"><div id="customerMatches"></div><p id="linkedCustomer">新しいお客様は登録時に顧客情報を作成します。</p><button type="button" onclick="clearDirectCustomer()">新しいお客様</button></div><div class="formgrid">
+</form><div id="directContext" class="direct-context" hidden><strong>直接予約・当日精算</strong><p>前受け請求は送りません。メール登録時は確定メールを送信し、未登録時は店内管理用として予約を確定します。</p><label for="customerSearch">顧客検索（名前・電話番号・メール）</label><input id="customerSearch" type="search" oninput="searchDirectCustomers()" autocomplete="off"><div id="customerMatches"></div><p id="linkedCustomer">新しいお客様は登録時に顧客情報を作成します。</p><button type="button" onclick="clearDirectCustomer();checkAvailability()">新しいお客様</button></div><div class="formgrid">
 <div><label for="visitDate">来店日</label><input id="visitDate" type="date" onchange="syncFromForm()"></div>
 <div><label for="visitTime">時刻</label><select id="visitTime" onchange="onTimeChange()"><option value="" hidden disabled>開始時刻を選択</option><option value="18:00" selected>18:00（1部）</option><option value="20:30">20:30（2部）</option><option value="custom">VIP個室の通し予約</option><option id="specialTimeOption" value="special" disabled hidden>時間指定予約</option></select><div id="customTimeField" hidden><label for="customTime">希望開始時刻</label><input id="customTime" type="time" min="17:00" max="22:59" step="60" value="19:00" onchange="updateSpecialEndTime();checkAvailability()"><small id="vipTimeHint">11月以降の個室通しは承認済みVIPのみ、23時まで。20:30は通常の2部です。</small><div id="specialTimeFields" hidden><label for="specialEndTime">終了時刻</label><input id="specialEndTime" type="time" min="17:00" max="23:00" step="60" aria-describedby="specialTimeHint" oninput="specialEndEdited=!!this.value" onchange="checkAvailability()"><small id="specialTimeHint">終了時刻は自動入力されます。必要に応じて変更してください。カウンターは20:30をまたげません。</small></div></div></div>
 <div><label for="party">人数</label><select id="party" onchange="checkAvailability()"><option value="2">2名</option><option value="3">3名</option><option value="4">4名</option><option value="5">5名</option><option value="6">6名</option><option value="7">7名</option><option value="8">8名</option></select></div>
@@ -252,6 +252,7 @@ function chooseBoardSeat(time,area,num,table){
   if((entryMode==='direct'||seatEntryActive)&&!directSubmitted&&!$('phoneCard').hidden&&!$('phoneForm').hidden){
     seatEntryActive=true;
     $('visitDate').value=$('day').value;
+    restoreEntryOptions();
     $('area').value=choice;
     $('visitTime').value=time;
     if(entryMode==='phone')refreshEntryMode();
@@ -604,6 +605,58 @@ function nextBoardDay(){
 }
 function syncFromBoard(){$('boardMessage').textContent='';$('visitDate').value=$('day').value;if(entryMode==='phone'&&!directSubmitted)refreshEntryMode();updateBoardDate();renderRequestAlerts();loadBlocks();checkAvailability()}
 function syncFromForm(){$('boardMessage').textContent='';$('day').value=$('visitDate').value;if(entryMode==='phone'&&!directSubmitted)refreshEntryMode();updateBoardDate();renderRequestAlerts();loadBlocks();checkAvailability()}
+const originalTimeOptions=Array.from($('visitTime').options);
+const originalSeatOptions=Array.from($('area').options);
+const seatGroups=new Map(originalSeatOptions.map(option=>[option,option.parentElement]));
+let directChoicesReady=false;
+function displayEntryOptions(select,options,allowed,preferred){
+  for(const option of options){
+    if(allowed.includes(option.value)){
+      (seatGroups.get(option)||select).append(option);
+    }else{option.remove()}
+  }
+  select.value=allowed.includes(preferred)?preferred:(allowed[0]||'');
+}
+function restoreEntryOptions(){
+  for(const option of originalTimeOptions)$('visitTime').append(option);
+  for(const option of originalSeatOptions)seatGroups.get(option).append(option);
+}
+async function filterDirectOptions(seq){
+  const date=$('visitDate').value,party=$('party').value;
+  const times=$('visitTime'),areas=$('area');
+  directChoicesReady=false;
+  times.disabled=areas.disabled=true;
+  updateEntryButtons();
+  try{
+    const query=new URLSearchParams({date,party,customer:linkedCustomerId||0,start:$('customTime').value,end:$('specialEndTime').value});
+    const data=await api('/api/direct-options?'+query);
+    if(seq!==availabilitySeq||entryMode!=='direct')return false;
+    const allowed=['18:00','20:30'].filter(clock=>data.seats[clock].length);
+    if(data.custom)allowed.push('custom');
+    if(data.special)allowed.push('special');
+    const previous=times.value;
+    const preferred=allowed.includes(previous)?previous:allowed.find(clock=>clock.includes(':'));
+    displayEntryOptions(times,originalTimeOptions,['',...allowed],preferred);
+    const mode=times.value;
+    $('customTimeField').hidden=!['custom','special'].includes(mode);
+    $('specialTimeFields').hidden=mode!=='special';
+    const seats=data.seats[mode]||[];
+    displayEntryOptions(areas,originalSeatOptions,seats,areas.value);
+    areas.disabled=!seats.length;
+    times.disabled=!allowed.length;
+    directChoicesReady=seats.length>0;
+    if(!directChoicesReady)$('availability').textContent=mode?'この条件で予約できる席はありません。':(allowed.length?'開始時刻を選択してください。':'この日・人数で予約できる枠はありません。');
+    updateEntryButtons();
+    return directChoicesReady;
+  }catch(error){
+    if(seq===availabilitySeq){
+      displayEntryOptions(times,originalTimeOptions,[''],'');
+      displayEntryOptions(areas,originalSeatOptions,[],'');
+      $('availability').textContent='空席確認に失敗しました：'+error.message;
+    }
+    return false;
+  }
+}
 let availabilitySeq=0,courseSeq=0;
 function isSpecialEntry(){return $('visitTime').value==='special'&&entryMode==='direct'}
 function selectedTime(){const mode=$('visitTime').value;return mode==='custom'||mode==='special'?$('customTime').value:mode}
@@ -630,7 +683,7 @@ function specialTimeError(){
   return null;
 }
 function showSpecialTimeOption(enabled){
-  const option=$('specialTimeOption');
+  const option=originalTimeOptions.find(item=>item.value==='special');
   option.disabled=!enabled;
   option.hidden=!enabled;
   if(!enabled&&$('visitTime').value==='special'){
@@ -654,7 +707,7 @@ function canApproveRoom3(){
   return (table||(entryMode==='direct'&&['PRIVATE','PRIVATE3'].includes(area)))&&['2','3','4'].includes($('party').value)&&$('visitTime').value!=='custom';
 }
 function updateEntryButtons(){
-  const disabled=directSubmitted||phoneSubmitting||!$('amount').value||!selectedTime();
+  const disabled=(entryMode==='direct'&&!directChoicesReady)||directSubmitted||phoneSubmitting||!$('amount').value||!selectedTime();
   $('directEntryMode').disabled=phoneSubmitting||directSubmitted;
   $('phoneEntryMode').disabled=phoneSubmitting||directSubmitted;
   const table=roomBatchSeat($('area').value).private3_table;
@@ -666,11 +719,14 @@ function updateEntryButtons(){
   $('approveRoom3').hidden=!canApproveRoom3()||directSubmitted;
 }
 async function checkAvailability(){
+const seq=++availabilitySeq;
+$('suggestions').hidden=true;
+if(entryMode==='direct'&&!(await filterDirectOptions(seq)))return;
 const special=isSpecialEntry();
 const timeError=special?specialTimeError():null;
 $('specialTimeSummary').hidden=!special||!!timeError;
 if(special&&!timeError)$('specialTimeSummary').textContent=`${selectedTime()}〜${$('specialEndTime').value}`;
-const seq=++availabilitySeq;const date=$('visitDate').value,party=Number($('party').value);$('suggestions').hidden=true;updateCourse();if(!date||party<1||!selectedTime()){
+const date=$('visitDate').value,party=Number($('party').value);$('suggestions').hidden=true;updateCourse();if(!date||party<1||!selectedTime()){
   $('availability').textContent='';
   return;
 }const at=`${date}T${selectedTime()}`;const seat=roomBatchSeat($('area').value);const q=new URLSearchParams({time_specified:$('visitTime').value==='custom'?'1':'0',visit_at:at,seating_area:seat.seating_area,party_size:party,counter_round:$('area').value==='COUNTER'?($('visitTime').value==='18:00'?'1':'2'):''});if(entryMode==='direct')q.set('entry_mode','direct');if(seat.private3_table)q.set('private3_table',seat.private3_table);if(special){
@@ -682,7 +738,7 @@ try{const result=await api('/api/availability?'+q);if(seq!==availabilitySeq)retu
 async function updateCourse(){const seq=++courseSeq,date=$('visitDate').value,party=Number($('party').value);$('course').value='';$('amount').value='';updateEntryButtons();if(!date||party<1)return;try{const q=new URLSearchParams({date,party_size:party});const result=await api('/api/phone-course?'+q);if(seq!==courseSeq)return;if(result.available){$('course').value=result.course_name;$('amount').value=`¥${Number(result.amount).toLocaleString()}`;updateEntryButtons()}else{$('course').value='予約可能なコースはありません'}}catch(e){if(seq===courseSeq)$('course').value=e.message}}
 
 function chooseSuggestion(i){const s=(window.currentSuggestions||[])[i];if(!s)return;$('visitDate').value=s.visit_at.slice(0,10);$('visitTime').value=s.visit_at.slice(11,16);$('customTimeField').hidden=true;$('area').value=s.seating_area;syncFromForm();showSelectedSeats()}
-async function addReservation(approveRoom3=false){if(entryMode!=='direct'||directSubmitted||phoneSubmitting||!selectedTime())return;if(entryMode==='phone'&&!directRequestId)directRequestId=crypto.randomUUID();if(!$('email').validity.valid){$('notice').textContent='メールアドレスを確認してください';return}const body={time_specified:$('visitTime').value==='custom',guest_name:$('name').value.trim(),email:$('email').value.trim(),customer_id:linkedCustomerId,request_id:directRequestId,phone:$('phone').value.trim(),party_size:Number($('party').value),visit_at:`${$('visitDate').value}T${selectedTime()}`,seating_area:roomBatchSeat($('area').value).seating_area,counter_round:$('area').value==='COUNTER'?($('visitTime').value==='18:00'?1:2):null,duration_minutes:150,guest_note:$('phoneNote').value.trim(),confirmation_note:$('confirmationNote').value.trim(),celebration_items:[...document.querySelectorAll('[data-celebration].active')].map(b=>b.dataset.celebration),plate_message:$('plateMessage').value.trim()};if(isSpecialEntry()){
+async function addReservation(approveRoom3=false){if(entryMode!=='direct'||!directChoicesReady||directSubmitted||phoneSubmitting||!selectedTime())return;if(entryMode==='phone'&&!directRequestId)directRequestId=crypto.randomUUID();if(!$('email').validity.valid){$('notice').textContent='メールアドレスを確認してください';return}const body={time_specified:$('visitTime').value==='custom',guest_name:$('name').value.trim(),email:$('email').value.trim(),customer_id:linkedCustomerId,request_id:directRequestId,phone:$('phone').value.trim(),party_size:Number($('party').value),visit_at:`${$('visitDate').value}T${selectedTime()}`,seating_area:roomBatchSeat($('area').value).seating_area,counter_round:$('area').value==='COUNTER'?($('visitTime').value==='18:00'?1:2):null,duration_minutes:150,guest_note:$('phoneNote').value.trim(),confirmation_note:$('confirmationNote').value.trim(),celebration_items:[...document.querySelectorAll('[data-celebration].active')].map(b=>b.dataset.celebration),plate_message:$('plateMessage').value.trim()};if(isSpecialEntry()){
   const error=specialTimeError();
   if(error){
     const [field,message]=error;
@@ -860,6 +916,7 @@ async function loadDirectCustomers(customerId=null){
 }
 async function startDirect(area='COUNTER',customerId=null,time=null){
   if(phoneSubmitting)return;
+  restoreEntryOptions();
   entryMode='direct';
   seatEntryActive=!!time;
   specialEndEdited=false;
@@ -882,6 +939,8 @@ async function startDirect(area='COUNTER',customerId=null,time=null){
 function switchEntryMode(mode){
   if(mode===entryMode||phoneSubmitting||directSubmitted)return;
   const wasSpecial=$('visitTime').value==='special';
+  restoreEntryOptions();
+  $('visitTime').disabled=$('area').disabled=false;
   entryMode=mode;
   seatEntryActive=true;
   directRequestId=crypto.randomUUID();
@@ -893,7 +952,7 @@ function switchEntryMode(mode){
   if(mode==='direct')loadDirectCustomers();
 }
 function searchDirectCustomers(){const q=$('customerSearch').value.trim().toLowerCase();const rows=q?directCustomers.filter(c=>[c.name,c.phone,c.email].some(v=>String(v||'').toLowerCase().includes(q))).slice(0,8):[];$('customerMatches').innerHTML=rows.map(c=>`<button type="button" onclick="selectDirectCustomer(${Number(c.id)})">${escapeHtml(c.name)} · ${escapeHtml(c.phone||c.email||'')}</button>`).join('')}
-async function selectDirectCustomer(id){try{const {customer:c}=await api('/api/customers/'+Number(id));linkedCustomerId=Number(c.id);$('name').value=c.name||'';$('phone').value=c.phone||'';$('email').value=c.email||'';$('customerSearch').value=c.name||'';$('customerMatches').innerHTML='';$('linkedCustomer').textContent=`${c.name}様の顧客情報に紐付きます。アレルギー：${c.allergies||'未登録'}／苦手食材：${c.disliked_foods||'未登録'}／好みの席：${c.preferred_seat||'未登録'}`;if(!c.email)$('notice').textContent='メール未登録でも当日精算で予約を確定できます。通知は送信しません。'}catch(e){$('notice').textContent=e.message}}
+async function selectDirectCustomer(id){try{const {customer:c}=await api('/api/customers/'+Number(id));linkedCustomerId=Number(c.id);checkAvailability();$('name').value=c.name||'';$('phone').value=c.phone||'';$('email').value=c.email||'';$('customerSearch').value=c.name||'';$('customerMatches').innerHTML='';$('linkedCustomer').textContent=`${c.name}様の顧客情報に紐付きます。アレルギー：${c.allergies||'未登録'}／苦手食材：${c.disliked_foods||'未登録'}／好みの席：${c.preferred_seat||'未登録'}`;if(!c.email)$('notice').textContent='メール未登録でも当日精算で予約を確定できます。通知は送信しません。'}catch(e){$('notice').textContent=e.message}}
 const entryParams=new URLSearchParams(location.search);if(entryParams.get('mode')==='direct')startDirect('COUNTER',Number(entryParams.get('customer_id'))||null);else refreshEntryMode();
 let notificationPollBusy=false;
 for(const event of ['focusin','input','change']){

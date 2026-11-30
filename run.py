@@ -1759,6 +1759,53 @@ def availability_check(
     )
 
 
+def direct_options(c, day, party, customer, start, end):
+    seats = {key: [] for key in ("18:00", "20:30", "custom", "special")}
+    now = datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None)
+    open_day = bool(bookable_course(day)) and str(day) + "T23:00" > now.isoformat()
+    vip = open_day and booking_policy.approved_customer(c, customer)
+    for mode, choices in seats.items():
+        clock = start if mode in ("special", "custom") else mode
+        visit = f"{day}T{clock}"
+        if not open_day or not re.fullmatch(r"\d{2}:\d{2}", clock) or visit <= now.isoformat():
+            continue
+        if mode in ("18:00", "20:30") and not staff_slot_allowed(day, clock):
+            continue
+        for area in ("COUNTER", *ROOMS):
+            whole = direct_whole_room3(True, area, party)
+            try:
+                if mode == "special":
+                    special_slot_availability(c, area, visit, end, party, allow_room_exception=whole,
+                                              allow_closed_counter=(area, visit, end, party) == APPROVED_CLOSED_COUNTER_SLOT)
+                elif mode == "custom":
+                    if not vip and not october_private_time(visit, area) and clock != "20:30":
+                        continue
+                    if october_private_time(visit, area):
+                        if not availability_check(c, area, visit, party)[0]:
+                            continue
+                    else:
+                        vip_slots.staff_slot(sys.modules[__name__], c, area, visit, party)
+                elif not availability_check(c, area, visit, party, 1 if clock == "18:00" else 2,
+                                            allow_room_exception=whole)[0]:
+                    continue
+                choices.append(area)
+            except ValueError:
+                continue
+        if any(room in choices and public_party_allowed(room, party) for room in ROOMS):
+            choices.append("PRIVATE")
+        if mode == "custom":
+            continue
+        for table in (1, 2):
+            try:
+                duration = special_slot_duration(visit, end) if mode == "special" else 150
+                choose_private3_table(c, visit, party, duration, special_slot=mode == "special", requested_table=table)
+                choices.append(f"PRIVATE3_TABLE_{table}")
+            except ValueError:
+                continue
+    return {"seats": seats, "special": open_day, "custom": open_day and (
+        vip or october_private_time(str(day) + "T19:00", "PRIVATE"))}
+
+
 def choose_private3_table(c, visit_at, party, duration, *, exclude_id=None, special_slot=False,
                           requested_table=None, current_table=None):
     """Check and assign a table under the reservation write transaction."""
@@ -3651,6 +3698,26 @@ class Handler(
                 except Exception:
                     row["square_status"] = "UNKNOWN"
                 result.append(row)
+            return self.send_json(result)
+
+        if p == "/api/direct-options":
+            if not self.auth():
+                return self.send_json({"error": "unauthorized"}, 401)
+            q = parse_qs(u.query)
+            try:
+                day = date.fromisoformat(q["date"][0])
+                party = int(q["party"][0])
+                if not 1 <= party <= 20:
+                    raise ValueError()
+                customer = int(q.get("customer", ["0"])[0])
+            except (KeyError, ValueError):
+                return self.send_json({"error": "来店日・人数を確認してください"}, 400)
+            c = con()
+            try:
+                result = direct_options(c, day, party, customer, q.get("start", [""])[0],
+                                        q.get("end", [""])[0])
+            finally:
+                c.close()
             return self.send_json(result)
 
         if p == "/api/availability":
