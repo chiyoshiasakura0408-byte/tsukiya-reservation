@@ -1823,7 +1823,7 @@ def choose_private3_table(c, visit_at, party, duration, *, exclude_id=None, spec
                           requested_table=None, current_table=None):
     """Check and assign a table under the reservation write transaction."""
     options = dict(exclude_id=exclude_id, special_slot=special_slot)
-    if party > 2 and current_table is None and availability_check(
+    if party > 2 and current_table is None and not split_room_day(parse_dt(visit_at).date()) and availability_check(
         c, "PRIVATE3", visit_at, party, None, duration, allow_room_exception=True, **options
     )[0]:
         raise SpecialSlotUnavailable("個室③をテーブル席に分ける最初の予約は2名です")
@@ -2344,13 +2344,25 @@ def seating_label(r):
     return "未割当"
 
 
+def holiday_table_label(r, english=False):
+    table = dict(r).get("private3_table")
+    if table not in (1, 2) or not split_room_day(parse_dt(r["visit_at"]).date()):
+        return ""
+    letter = "AB"[table - 1]
+    return (f"Table {letter} (non-smoking, shared room)" if english
+            else f"テーブル{letter}（禁煙・個室ではございません）")
+
+
 def customer_seating_label(r):
-    return "個室" if str(r["seating_area"]).startswith("PRIVATE") else seating_label(r)
+    return holiday_table_label(r) or ("個室" if str(r["seating_area"]).startswith("PRIVATE") else seating_label(r))
 
 
 def annex_message(r, english=False):
     if not str(r["seating_area"]).startswith("PRIVATE"):
         return ""
+    if holiday_table_label(r):
+        return ("Please come to the Annex at 3-8-7 Nishitenma, Kita-ku, Osaka." if english else
+                "西天満つきや 別邸（大阪市北区西天満3-8-7）までお越しください。")
     return 'Private rooms are in a separate building from the main restaurant. Please come to Tsukiya at Nishi-Tenma, Bettei (Annex), 3-8-7 Nishitenma, Kita-ku, Osaka.' if english else '個室は本店とは別の建物でのご案内となります。西天満つきや 別邸（大阪市北区西天満3-8-7）までお越しください。'
 
 
@@ -2449,7 +2461,7 @@ def send_confirmation(r):
     cancel_ja = ("人数変更・キャンセルはこちら（2名以上）\n" + cancel_link + "\nリンク先で内容とキャンセル規定をご確認のうえ、お手続きください。キャンセル規定に基づき返金対象額を計算します。Squareカード決済は店舗責任者の確認・承認後に返金し、銀行振込・処理できない場合は店舗で対応します。カード明細への反映には通常さらに2〜7営業日ほどかかる場合があります。") if cancel_link else "キャンセルをご希望の場合は店舗へお問い合わせください。"
     cancel_en = ("Change guest count (minimum 2) or cancel your reservation:\n" + cancel_link + "\nReview the cancellation policy before confirming. Eligible Square card payments are refunded after approval by the restaurant owner. Bank transfers and exceptions require assistance from the restaurant. Card statements may take a further 2–7 business days to reflect refunds.") if cancel_link else "Please contact the restaurant to cancel your reservation."
     if english:
-        seat_en = "Private Room" if str(r["seating_area"]).startswith("PRIVATE") else "Counter"
+        seat_en = holiday_table_label(r, True) or ("Private Room" if str(r["seating_area"]).startswith("PRIVATE") else "Counter")
         msg.set_content(
             f"""Dear {r['guest_name']},
 
