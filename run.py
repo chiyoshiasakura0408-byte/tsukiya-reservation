@@ -158,6 +158,19 @@ def public_party_allowed(area, party):
     return False
 
 
+TABLE_SEATS = {"TABLE_A": 1, "TABLE_B": 2}
+
+
+def split_room_day(day):
+    return date(2026, 12, 24) <= day <= date(2026, 12, 26)
+
+
+def web_party_allowed(day, area, party):
+    if area in TABLE_SEATS:
+        return split_room_day(day) and 2 <= party <= 4
+    return not (area == "PRIVATE3" and split_room_day(day)) and public_party_allowed(area, party)
+
+
 def guest_requests(x):
     """Validate optional staff notes and celebration requests without changing course price."""
     note = x.get("guest_note", "")
@@ -3430,13 +3443,13 @@ class Handler(
                 for offset in range(7):
                     day = start + timedelta(days=offset)
                     slots = {}
-                    for area in ("COUNTER", *ROOMS):
+                    for area in ("COUNTER", *ROOMS, *TABLE_SEATS):
                         slots[area] = {}
                         for time_text, round_number in (("18:00", 1), ("20:30", 2)):
                             allowed = public_slot_allowed(day, time_text, course)
-                            available = allowed and public_party_allowed(area, party) and availability_check(
-                                c, area, f"{day.isoformat()}T{time_text}", party,
-                                round_number if area == "COUNTER" else None, 150
+                            available = allowed and web_party_allowed(day, area, party) and availability_check(
+                                c, "PRIVATE3" if area in TABLE_SEATS else area, f"{day.isoformat()}T{time_text}", party,
+                                round_number if area == "COUNTER" else None, 150, private3_table=TABLE_SEATS.get(area)
                             )[0]
                             slots[area][time_text] = available
                     priced = bookable_course(day)
@@ -4721,7 +4734,7 @@ class Handler(
                 return self.send_json({"error": "コースを選び直してください"}, 400)
             if booking_language not in ("ja", "en"):
                 return self.send_json({"error": "Invalid language"}, 400)
-            if (not public_party_allowed(area, party)
+            if (not web_party_allowed(day, area, party)
                     or day > today_jp + timedelta(days=365)
                     or not public_slot_allowed(day, time_text, course)
                     or len(name) < 1 or len(name) > 80
@@ -4763,10 +4776,13 @@ class Handler(
                     c.rollback()
                     return self.send_json({"error": "申込回数の上限です。店舗へご連絡ください"}, 429)
                 visit_at = f"{day.isoformat()}T{time_text}"
+                table = TABLE_SEATS.get(area)
+                if table:
+                    area = "PRIVATE3"
                 ok, message = availability_check(
                     c, area, visit_at, party,
                     1 if time_text == "18:00" else 2 if area == "COUNTER" else None,
-                    150
+                    150, private3_table=table
                 )
                 if not ok:
                     c.rollback()
@@ -4786,6 +4802,8 @@ class Handler(
                      150, "PENDING", request_id, ts, ts, ts, guest_note, celebration_items, plate_message)
                 )
                 rid = cur.lastrowid
+                if table:
+                    c.execute("UPDATE reservations SET private3_table=? WHERE id=?", (table, rid))
                 guest_passkeys.save_receipt_name(c, rid, receipt_name)
                 payment_terms.register(c, rid, ts)
                 if payment_method == "BANK":

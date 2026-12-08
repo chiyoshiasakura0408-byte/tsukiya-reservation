@@ -148,7 +148,7 @@ def create(app, x):
         note,items,plate = app.guest_requests(x)
         receipt_name = guest_passkeys.receipt_name(x)
         today = datetime.now(timezone(timedelta(hours=9))).date()
-        if (type(party) is not int or not app.public_party_allowed(area,party)
+        if (type(party) is not int or not app.web_party_allowed(day,area,party)
                 or language not in ('ja','en') or day > today + timedelta(days=365)
                 or not app.public_slot_allowed(day,clock,x.get('course'))
                 or not 1 <= len(name) <= 80 or len(email)>254
@@ -181,8 +181,11 @@ def create(app, x):
         if c.execute("SELECT count(*) FROM web_checkouts s JOIN reservations r ON r.id=s.reservation_id WHERE r.email=? AND s.state IN ('HOLD','PAYING','UNKNOWN','REVIEW')",(email,)).fetchone()[0]>=1:
             raise CheckoutError('進行中のお支払いがあります。元のお支払い画面をご確認ください。',409)
         visit=f'{day.isoformat()}T{clock}'
+        table = app.TABLE_SEATS.get(area)
+        if table:
+            area = 'PRIVATE3'
         round_number=(1 if clock=='18:00' else 2) if area=='COUNTER' else None
-        ok,message=app.availability_check(c,area,visit,party,round_number,150)
+        ok,message=app.availability_check(c,area,visit,party,round_number,150,private3_table=table)
         if not ok:
             raise CheckoutError(message,409)
         now=app.now_iso();course,unit=app.bookable_course(day);amount=unit*party
@@ -192,6 +195,8 @@ def create(app, x):
             VALUES(?,?,?,?,?,?,?,?,?,?,?,150,'PENDING',?,?,?,?,?,?,?)''',
             (SOURCE,name,phone,email,visit,party,course,language,amount,area,round_number,
              'web-card:'+request,now,now,now,note,items,plate)).lastrowid
+        if table:
+            c.execute("UPDATE reservations SET private3_table=? WHERE id=?", (table, rid))
         guest_passkeys.save_receipt_name(c, rid, receipt_name)
         payment_terms.register(c,rid,now)
         app.marketing.bind(c,rid,x.get('attribution'),now,False)
