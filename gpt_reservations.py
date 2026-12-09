@@ -12,10 +12,10 @@ from email.message import Message
 PREFIX = '/api/gpt'
 WRITE_LOCK = threading.Lock()
 FIELDS = ('id', 'source', 'guest_name', 'phone', 'email', 'visit_at', 'party_size',
-          'course_name', 'amount', 'seating_area', 'counter_round', 'duration_minutes',
+          'course_name', 'amount', 'seating_area', 'private3_table', 'counter_round', 'duration_minutes',
           'status', 'payment_method', 'guest_note', 'celebration_items', 'plate_message',
           'customer_id', 'counter_charter', 'special_meal_count', 'confirmation_note', 'created_at', 'updated_at')
-SPECIAL_LIST_FIELDS = ('id', 'guest_name', 'visit_at', 'duration_minutes', 'seating_area',
+SPECIAL_LIST_FIELDS = ('id', 'guest_name', 'visit_at', 'duration_minutes', 'seating_area', 'private3_table',
                        'party_size', 'special_meal_count', 'status', 'amount')
 SPECIAL_DETAIL_FIELDS = SPECIAL_LIST_FIELDS + ('course_name', 'payment_method', 'customer_id')
 CREATE_FIELDS = {'mode', 'request_id', 'guest_name', 'phone', 'email', 'visit_at',
@@ -151,6 +151,19 @@ def handle_get(h, app, path, query):
                     if charter == 'true':
                         app.counter_charter_slot(c, visit, end_time, party)
                         ok, message = True, 'カウンター貸切可'
+                    elif (special and area == 'PRIVATE3' and 2 <= party <= 4
+                          and app.split_room_day(app.parse_dt(visit).date())):
+                        seats = []
+                        for number, label in enumerate(('テーブルA', 'テーブルB'), 1):
+                            try:
+                                app.choose_private3_table(c, visit, party, duration,
+                                                          special_slot=True, requested_table=number)
+                                seats.append(label)
+                            except app.SpecialSlotUnavailable:
+                                pass
+                        ok = bool(seats)
+                        message = ('空席：' + '・'.join(seats) + '。guest_noteの先頭行に【テーブルA】または【テーブルB】を指定'
+                                   if seats else 'テーブルA・Bともに予約不可')
                     elif special and area == 'COUNTER':
                         _, _, _, message = app.special_slot_availability(c, area, visit, end_time, party)
                         ok = True
@@ -210,6 +223,19 @@ def validate_create(data, app):
         raise ValueError('メールアドレスを確認してください')
     payload = dict(data)
     payload.pop('mode')
+    # The existing connector carries the explicit table selection in its note field.
+    note = data.get('guest_note') or ''
+    if special and isinstance(note, str) and note.startswith('【テーブル'):
+        marker, _, rest = note.partition('\n')
+        if (marker.strip() not in ('【テーブルA】', '【テーブルB】')
+                or data['seating_area'] != 'PRIVATE3' or not 2 <= data['party_size'] <= 4
+                or not app.split_room_day(app.parse_dt(data['visit_at']).date())):
+            raise ValueError('テーブル指定が不正です')
+        payload.update(approve_private3_table=True, guest_note=rest,
+                       private3_table=1 if marker.strip() == '【テーブルA】' else 2)
+    elif (special and data['seating_area'] == 'PRIVATE3' and 2 <= data['party_size'] <= 4
+          and app.split_room_day(app.parse_dt(data['visit_at']).date())):
+        raise ValueError('テーブルを指定してください')
     payload['counter_round'] = (1 if data['visit_at'][11:16] == '18:00' else 2) if not special and data['seating_area'] == 'COUNTER' else None
     return '/api/reservations/' + ('direct' if special else mode), payload
 
@@ -304,6 +330,8 @@ def handle_post(h, app, path):
             adapter.headers['Content-Length'] = str(len(json.dumps(payload).encode()))
             adapter.headers['Origin'] = app.APP_BASE_URL
             adapter.headers['X-Tsukiya-Action'] = 'edit-reservation-note' if target.endswith('/note') else 'change-time'
+            if payload.get('approve_private3_table') is True:
+                adapter.headers.replace_header('X-Tsukiya-Action', 'approve-private3-table')
             try:
                 app.Handler.do_POST(adapter)
                 obj, status = result[-1] if result else ({'error': '処理結果を確認してください'}, 503)
