@@ -2222,7 +2222,18 @@ def change_direct_time(c, rid, data):
     clock = data.get("time", "")
     if not isinstance(clock, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clock):
         raise ValueError("時刻を確認してください")
-    visit = r["visit_at"][:10] + "T" + clock
+    day = data.get("date", r["visit_at"][:10])
+    moving = day != r["visit_at"][:10]
+    if moving:
+        if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise ValueError("来店日を確認してください")
+        target = date.fromisoformat(day)
+        old = parse_dt(r["visit_at"])
+        if r["seating_area"] != "COUNTER" or r["counter_charter"] or clock != r["visit_at"][11:16]:
+            raise ValueError("通常カウンター予約の日付のみ変更できます")
+        if not staff_slot_allowed(old.date(), clock) or not staff_slot_allowed(target, clock) or bookable_course_key(target) != bookable_course_key(old.date()):
+            raise ValueError("同一コースの予約可能な日を選択してください")
+    visit = day + "T" + clock
     if parse_dt(visit) <= datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None):
         raise ValueError("過去の時刻には変更できません")
     rnd = (1 if clock == "18:00" else 2) if r["seating_area"] == "COUNTER" else None
@@ -2230,6 +2241,9 @@ def change_direct_time(c, rid, data):
     if not ok:
         raise ValueError(message)
     if parse_dt(visit) != parse_dt(r["visit_at"]):
+        if moving:
+            c.execute("UPDATE reservations SET visit_at=?, updated_at=? WHERE id=?", (visit, now_iso(), rid))
+            return {"ok": True, "visit_at": visit, "notification": "来店日を変更しました。お客様への通知は送信していません。"}
         note = (r["guest_note"] or "") + "\n【開始時刻変更】" + r["visit_at"] + " → " + visit
         c.execute("UPDATE reservations SET visit_at=?,counter_round=?,guest_note=?,updated_at=? WHERE id=?", (visit, rnd, note, now_iso(), rid))
         return {"ok": True, "visit_at": visit, "notice_ids": queue_time_notice(c, r, visit)}
