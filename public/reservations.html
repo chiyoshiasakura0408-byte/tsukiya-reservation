@@ -354,6 +354,7 @@ function roomEditor(r){
   const wholeRoom3=['PRIVATE1','PRIVATE2'].includes(r.seating_area)&&r.party_size>=4&&r.party_size<=8;
   const roomChoices=r.private3_table?rooms.slice(0,2):ordinary?rooms:rooms.filter(room=>room===r.seating_area||(wholeRoom3&&room==='PRIVATE3'));
   const choices=roomChoices.map(room=>[room,`個室${room.slice(-1)}`]);
+  if(r.private3_table&&r.party_size===4)choices.push(['PRIVATE3','個室③全体']);
   if(tableChoice){
     for(const table of [1,2])choices.push([`PRIVATE3_TABLE_${table}`,`個室③ ${tableLabel(table)}`]);
   }
@@ -377,12 +378,19 @@ async function changeRoom(id,button){
   const tableOption=destination.match(/^PRIVATE3_TABLE_([12])$/);
   const table=tableOption?Number(tableOption[1]):null;
   const buyout=destination==='COUNTER_BUYOUT';
+  const whole=destination==='PRIVATE3'&&r.seating_area==='PRIVATE3'&&!!r.private3_table;
+  if(whole&&!confirm(`${r.guest_name}様の予約を個室③全体に変更し、同時間帯の両卓を確保しますか？ 日時・人数・決済情報はそのままです。`))return;
   const room=buyout?'COUNTER':table?'PRIVATE3':destination;
   if(table&&!confirm(`${r.guest_name}様の${r.party_size}名予約を個室③の${tableLabel(table)}へ変更しますか？ 日時・人数・決済情報はそのままです。`))return;
   button.disabled=true;
   $('changeRoom').disabled=true;
   try{
-    const result=await api(`/api/reservations/${id}/room`,{method:'POST',headers:{'X-Tsukiya-Action':'change-time'},body:JSON.stringify({
+    let result;
+    if(whole){
+      const changes=[{id,expected:roomReservationSnapshot(r),seating_area:'PRIVATE3',private3_table:null}];
+      await api(`/api/reservations/${id}/room-batch`,{method:'POST',headers:{'X-Tsukiya-Action':'change-time'},body:JSON.stringify({changes,preview:false})});
+      result=changes[0];
+    }else result=await api(`/api/reservations/${id}/room`,{method:'POST',headers:{'X-Tsukiya-Action':'change-time'},body:JSON.stringify({
       seating_area:room,expected_seating_area:r.seating_area,expected_visit_at:r.visit_at,
       expected_party_size:r.party_size,expected_private3_table:r.private3_table??null,
       approve_private3_table:table!==null,private3_table:table,counter_buyout:buyout
@@ -390,7 +398,7 @@ async function changeRoom(id,button){
     if(buyout)await loadBlocks();
     await load();
     showSeatDetail(id);
-    const message=result.counter_buyout?'カウンター貸切に変更し、当日の残りをブロックしました。':`${areaLabel(result)}に変更しました。`;
+    const message=whole?'個室③全体に変更しました。':result.counter_buyout?'カウンター貸切に変更し、当日の残りをブロックしました。':`${areaLabel(result)}に変更しました。`;
     if($('changeRoomMessage'))$('changeRoomMessage').textContent=message;
     $('boardMessage').textContent=message;
   }catch(e){
