@@ -120,7 +120,7 @@ f.onsubmit=e=>{e.preventDefault()
 for(const key of ['shop','nickname']){const x=f.elements[key];if(!x.value.trim()){x.value='';x.reportValidity();return}}
 mutate('edit',{shop:f.elements.shop.value,nickname:f.elements.nickname.value},2,'登録情報を更新しました。')}
 }
-const common=location.origin+'/guest',iso=d=>new Date(d*day).toISOString().slice(0,10)
+const common=location.origin+'/guest-line',iso=d=>new Date(d*day).toISOString().slice(0,10)
 let member={},line=false,inventory={},busy=false
 function signup(on){tabs.hidden=on;document.querySelector('main').classList.toggle('signup',on)}
 async function request(action,data={}){
@@ -161,7 +161,7 @@ function shareBox(){
 }
 async function copyURL(){try{await navigator.clipboard.writeText(common);alert('登録URLをコピーしました。')}catch{prompt('登録URL',common)}}
 function lineBox(){
- return card('<h2>LINE予約通知</h2><p>4日前12時・前日18時・当日12時にご案内します。</p>'+(member.linked?'<b>連携済み</b>'+btn('連携を解除','unlinkLine()','wide'):line?go('LINEと連携する','connectLine()')+'<div id="lineLink"></div>':'<p>現在、LINE通知の設定を準備中です。</p>')+btn('連携状況を更新','jump(2)','wide'))
+ return card('<h2>同伴予約専用LINE</h2><p>4日前12時・前日18時・当日12時にご案内します。</p>'+(member.linked?'<b>連携済み</b>'+btn('連携を解除','unlinkLine()','wide'):line?go('LINEと連携する','connectLine()')+'<div id="lineLink"></div>':'<p>現在、LINE通知の設定を準備中です。</p>')+btn('連携状況を更新','jump(2)','wide'))
 }
 function connectLine(){guard(async()=>{let v=await request('connect');if(v)document.getElementById('lineLink').innerHTML='<p>下のボタンからLINE公式アカウントを友だちに追加し、入力済みの連携メッセージを10分以内に送ってください。連携コードは転送しないでください。</p><a class="calendar" rel="noreferrer" target="_blank" href="https://line.me/R/oaMessage/'+encodeURIComponent(v.bot)+'/?'+encodeURIComponent('同伴予約連携 '+v.code)+'">LINEを開く</a>'})}
 function unlinkLine(){if(confirm('予約通知のLINE連携を解除しますか？'))mutate('disconnect',{},2,'連携を解除しました。')}

@@ -10,14 +10,14 @@
 <p>初回登録・予約共通のURLです。転送先ではご本人の携帯番号で認証します。</p>
 <label>送信先の携帯電話番号<input id="clubPhone" type="tel" placeholder="090-0000-0000" maxlength="16" autocomplete="off"></label>
 <button id="clubSms" type="button">同伴予約URLをSMSで送信</button>
-<a id="clubShare" target="_blank" rel="noopener">LINEで共有</a>
+<a id="clubShare" target="_blank" rel="noopener">同伴予約専用LINEを共有</a>
 <button type="button" id="clubCopy">同伴予約URLをコピー</button>
 <output id="clubStatus" aria-live="polite"></output>
 <a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
 <details id="clubManage"><summary>同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></details>
 <script>
 (()=>{
-const el=id=>document.getElementById('club'+id),url=location.origin+'/guest',status=el('Status')
+const el=id=>document.getElementById('club'+id),url=location.origin+'/guest-line',status=el('Status')
 el('Share').href='https://line.me/R/share?text='+encodeURIComponent('西天満つきや｜同伴予約・初回登録\n'+url)
 el('Copy').onclick=async()=>{try{await navigator.clipboard.writeText(url);status.textContent='コピーしました。'}catch{status.textContent=url}}
 async function api(action,input={}){
@@ -33,7 +33,7 @@ el('Sms').onclick=async e=>{
 }
 async function loadClub(){
  const area=el('Rows')
- try{const v=await api('list');area.textContent='LINE連携 '+(v.line?'設定済み':'未設定')+' ／ '+v.rows.length+'名'
+ try{const v=await api('list');area.textContent='同伴専用LINE連携 '+(v.line?'設定済み':'未設定')+' ／ '+v.rows.length+'名'
  for(const r of v.rows){
  let box=document.createElement('div');box.style.cssText='border-top:1px solid #aaa;padding:12px 0;overflow-wrap:anywhere'
  box.textContent=r.shop+' '+r.nickname+'様・来店'+r.visits+'回'+(r.blocked?' 利用停止':'')+(r.vip===2?' VIP':r.vip?' VIP招待中':'')

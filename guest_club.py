@@ -5,7 +5,7 @@ from http.cookies import SimpleCookie
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
-import concierge
+import guest_line as gl
 
 JST=timezone(timedelta(hours=9))
 UNIT=132000
@@ -27,7 +27,9 @@ def schema(c):
     CREATE TABLE IF NOT EXISTS gc_notices(rid INTEGER,tag TEXT,delivery TEXT UNIQUE,expires REAL,PRIMARY KEY(rid,tag));
     """)
 def init(app):
-    with closing(concierge.connect(app.DB)) as c: schema(c)
+    with closing(app.con()) as c:
+        schema(c)
+        gl.schema(c)
 def get(c,sql,*p):return c.execute(sql,p).fetchone()
 def check(ok,msg='入力内容をご確認ください。'):
     if not ok: raise ValueError(msg)
@@ -51,28 +53,8 @@ def throttle(c,keys):
     for key,period,n in keys:
         check(get(c,'SELECT COUNT(*) FROM gc_limits WHERE k=? AND t>?',key,t-period)[0]<n,'送信回数の上限です。時間をおいてお試しください。')
     c.executemany('INSERT INTO gc_limits VALUES(?,?)',[(key,t) for key,_,_ in keys])
-def line_ready(c):
-    return bool(os.getenv('CONCIERGE_LINE_CHANNEL_ACCESS_TOKEN') and os.getenv('CONCIERGE_LINE_CHANNEL_SECRET') and concierge.setting(c,'enabled')=='1' and concierge.setting(c,'verified'))
-@lru_cache(maxsize=1)
-def line_id():
-    req=urllib.request.Request('https://api.line.me/v2/bot/info',headers={'Authorization':'Bearer '+os.environ['CONCIERGE_LINE_CHANNEL_ACCESS_TOKEN']})
-    with urllib.request.urlopen(req,timeout=4) as r: return json.load(r)['basicId']
-def line_event(c,user,command):
-    if not isinstance(command,str) or not command.startswith('同伴予約'):return False
-    if command=='同伴予約':
-        text='西天満つきや ご予約・新規登録\n'+URL
-    elif re.fullmatch(r'同伴予約連携 [A-Za-z0-9_-]{43}',command):
-        row=lookup(c,'line',command.split()[1])
-        text='連携できませんでした。会員情報から再度お手続きください。'
-        if row and not get(c,'SELECT 1 FROM gc_member WHERE uid=? AND phone<>?',user,row['value']):
-            c.execute('DELETE FROM gc_token WHERE id=?',(row['id'],))
-            if c.execute('UPDATE gc_member SET uid=? WHERE phone=? AND (uid IS NULL OR uid=?)',(user,row['value'],user)).rowcount:
-                c.execute('UPDATE concierge_customers SET stopped=0 WHERE user_id=?',(user,))
-                text='予約通知のLINE連携が完了しました。\n'+URL
-    else:return False
-    concierge.enqueue(c,user,[{'type':'text','text':text}],kind='guest-club')
-    return True
-
+def line_ready(c):return gl.ready(c)
+def line_id():return gl.identity()['basicId']
 def active(c,p):
     return get(c,"""SELECT r.*,b.phone AS owner,b.companion,b.dislike,b.allergy,b.created AS booked
       FROM gc_booking b JOIN reservations r ON r.id=b.rid WHERE b.phone=? AND b.result='' AND r.status='CONFIRMED'
@@ -90,7 +72,7 @@ def info(c,p):
            party=r['party_size'],amount=r['amount'],course=r['course_name'],reservedFor=r['guest_name'],
            companionNamed=bool(r['companion']) and r['guest_name']==r['companion'],dislike=r['dislike'],allergy=r['allergy'],
            duration=r['duration_minutes'],created=r['booked']*1000)
-    return dict(member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['uid'])),
+    return dict(member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
          state=dict(book=b,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
 def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
@@ -111,15 +93,13 @@ def stock(app,c,day,n):
         if app.availability_check(c,room,ds+'T18:00',n,None if idx else 1,150)[0]:candidates[idx]=room
     return dict(areas=candidates,price=price,course=course)
 def enqueue(c,r,tag,text,end):
-    uid=get(c,'SELECT uid FROM gc_member WHERE phone=?',r['owner'])[0]
-    if not uid or not line_ready(c) or not get(c,'SELECT 1 FROM concierge_customers WHERE user_id=? AND active=1 AND stopped=0',uid):return
-    key=concierge.enqueue(c,uid,[dict(type='text',text=text+'\n'+URL)],kind='guest-club')
-    c.execute('INSERT INTO gc_notices VALUES(?,?,?,?)',(r['id'],tag,key,end.replace(tzinfo=JST).timestamp()))
-def valid_delivery(c,row):
-    n=get(c,'SELECT * FROM gc_notices WHERE delivery=?',row['id'])
-    if not n:return time.time()-row['created']<600
-    return n['expires']>time.time() and get(c,"""SELECT 1 FROM reservations r JOIN gc_booking b ON b.rid=r.id JOIN gc_member m ON m.phone=b.phone
-      JOIN concierge_customers u ON u.user_id=m.uid WHERE r.id=? AND r.status='CONFIRMED' AND b.result='' AND m.uid=? AND u.active=1 AND u.stopped=0""",n['rid'],row['user_id'])
+    uid=get(c,'SELECT guest_uid FROM gc_member WHERE phone=?',r['owner'])[0]
+    if not uid or not line_ready(c):return
+    until=end.replace(tzinfo=JST).timestamp()
+    buttons=[('予約確認','check'),gl.HOME]
+    if tag.endswith('-0') or tag.endswith('book'):buttons+=gl.location_buttons(int(r['seating_area']!='COUNTER'))
+    key=gl.queue(c,uid,gl.message(text,buttons),until)
+    c.execute('INSERT INTO gc_notices VALUES(?,?,?,?)',(r['id'],tag,key,until))
 def tick(c):
     t=now()
     c.execute('DELETE FROM gc_token WHERE expires<=?',(time.time(),))
@@ -138,7 +118,7 @@ def tick(c):
           (1,18,f'ご予約の前日となりましたので、ご連絡いたします。\n明日{when:%H:%M}より、{place}にて{r["party_size"]}名様のお席をご用意しております。'+foot),
           (0,12,f'本日{when:%H:%M}より、{place}にてお席をご用意しております。\n住所は以下のとおりです。\n{addr}'+foot)]:
             due=when.replace(hour=clock,minute=0)-timedelta(days=days)
-            key=f'{when.date()}-{days}'
+            key=r['visit_at'][:16]+'-'+str(days)
             if due<=t<due+timedelta(hours=1) and r['booked']<=due.replace(tzinfo=JST).timestamp() and not get(c,'SELECT 1 FROM gc_notices WHERE rid=? AND tag=?',r['id'],key):
                 enqueue(c,r,key,greeting+body,due+timedelta(hours=1))
 def loop(app):
@@ -147,6 +127,7 @@ def loop(app):
             with closing(app.con()) as c, c:
                 c.execute('BEGIN IMMEDIATE')
                 tick(c)
+            gl.deliver(app)
         except Exception as ex:logging.error('guest reminder: %s',type(ex).__name__)
         time.sleep(45)
 
@@ -174,7 +155,7 @@ def settle(c,app,m,r,action,x):
       guest_note=COALESCE(guest_note,'')||?,cancelled_at=?,updated_at=? WHERE id=?""",
       (' 【'+('無断' if absent else '同伴')+'キャンセル'+('・100％請求要確認' if late else '')+'】',ts,ts,r['id']))
 
-def operate(app,c,p,x,a,admin):
+def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
         rows=c.execute("""SELECT m.rowid AS mid,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
         m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN
@@ -188,8 +169,8 @@ def operate(app,c,p,x,a,admin):
         if a=='vip':
             check(eligible(m) and not m['vip'])
             c.execute('UPDATE gc_member SET vip=1 WHERE phone=?',(p,))
-            if m['uid'] and line_ready(c) and get(c,'SELECT 1 FROM concierge_customers WHERE user_id=? AND active=1 AND stopped=0',m['uid']):
-                concierge.enqueue(c,m['uid'],[dict(type='text',text='VIP会員にご招待いたします。会員情報をご確認ください。\n'+URL)],kind='guest-club')
+            if m['guest_uid'] and line_ready(c):
+                gl.queue(c,m['guest_uid'],gl.message('VIP会員にご招待いたします。会員情報をご確認ください。',[('会員情報','profile')]),time.time()+86400)
         else:
             check(a in ('settle','absent'))
             r=active(c,p)
@@ -208,12 +189,14 @@ def operate(app,c,p,x,a,admin):
     if a=='edit':
         c.execute('UPDATE gc_member SET shop=?,nickname=? WHERE phone=?',(clean(x.get('shop'),40),clean(x.get('nickname'),24),p))
     elif a=='connect':
-        check(line_ready(c) and not m['uid'],'LINE連携の設定をご確認ください。')
-        c.execute("DELETE FROM gc_token WHERE kind='line' AND value=?",(p,))
-        return dict(code=token(c,'line',p,600),bot=line_id())
+        check(line_ready(c) and not m['guest_uid'],'LINE連携の設定をご確認ください。')
+        c.execute("DELETE FROM gc_token WHERE kind='dedicated' AND value=?",(p,))
+        return dict(code=token(c,'dedicated',p,600),bot=line_id())
     elif a=='disconnect':
-        c.execute('UPDATE gc_member SET uid=NULL WHERE phone=?',(p,))
-        c.execute("DELETE FROM gc_token WHERE kind='line' AND value=?",(p,))
+        c.execute('DELETE FROM gline_state WHERE uid=?',(m['guest_uid'],))
+        c.execute('DELETE FROM gline_queue WHERE uid=?',(m['guest_uid'],))
+        c.execute('UPDATE gc_member SET guest_uid=NULL WHERE phone=?',(p,))
+        c.execute("DELETE FROM gc_token WHERE kind='dedicated' AND value=?",(p,))
     elif a=='accept':
         check(m['vip']==1 and not blocked(m))
         c.execute('UPDATE gc_member SET vip=2 WHERE phone=?',(p,))
@@ -252,7 +235,7 @@ def operate(app,c,p,x,a,admin):
         c.execute('INSERT INTO gc_booking(rid,phone,companion,dislike,allergy,created) VALUES(?,?,?,?,?,?)',(rid,p,guest,dislike,allergy,time.time()))
         place='別邸（喫煙可）' if seat else '本店（禁煙）'
         addr='大阪市北区西天満'+('3-8-7' if seat else '3-10-4')
-        enqueue(c,active(c,p),'book',f'ご予約を承りました。\n{ds} 18:00 {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T18:00'))
+        if not via_line:enqueue(c,active(c,p),ds+'T18:00-book',f'ご予約を承りました。\n{ds} 18:00 {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T18:00'))
     else:raise ValueError('操作を確認してください。')
     return info(c,p)
 
@@ -276,7 +259,7 @@ def handle(h,app):
                 ip=h.headers.get('CF-Connecting-IP') or h.client_address[0]
                 throttle(c,[(a+p,60,1),(a+p,86400,6),(a+ip,3600,35),(a,86400,300)])
                 if admin:
-                    body='西天満つきや｜同伴予約専用窓口\n初めての方は携帯番号の認証後に会員登録をお願いします。\n'+URL
+                    body='西天満つきや｜同伴予約専用窓口\n初めての方は携帯番号の認証後に会員登録をお願いします。\n'+(gl.BOT if line_ready(c) else URL)
                 else:
                     pin=f'{secrets.randbelow(1000000):06d}'
                     challenge=secrets.token_urlsafe(24)

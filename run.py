@@ -3185,6 +3185,12 @@ class Handler(
         u = urlparse(self.path)
         p = u.path
 
+        if p.startswith("/guest-line/calendar/"):
+            import guest_line
+            return guest_line.calendar(self,p)
+        if p == "/guest-line":
+            import guest_line
+            return guest_line.open_line(self, sys.modules[__name__])
         if p in ("/guest", "/guest/"):
             return self.send_html((BASE / "guest.html").read_text(encoding="utf-8"), loader=False)
         if gpt_reservations.handle_get(self, sys.modules[__name__], p, parse_qs(u.query)):
@@ -3913,6 +3919,9 @@ class Handler(
             self.close_connection = True
             return self.send_json({"error": "request too large"}, 413)
 
+        if p == "/webhooks/guest-line":
+            import guest_line
+            return guest_line.webhook(self, sys.modules[__name__])
         if p == "/api/guest-club":
             import guest_club
             return guest_club.handle(self, sys.modules[__name__])
