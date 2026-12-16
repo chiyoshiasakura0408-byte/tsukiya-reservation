@@ -54,7 +54,7 @@ def tomorrow_list(c, event, staff_ids, group):
         lines.append(f'{visit[11:16]}　{seats.get(area, area or "席未設定")}\n{name}様　{count}名')
         label = booking_payment_label(*payment)
         if label:
-            lines.append(label)
+            lines.append('＊' + label)
     line_reservations.notify(c, '\n'.join(lines), dest)
     return True
 
