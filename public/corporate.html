@@ -143,7 +143,19 @@
         padding: 10px;
         z-index: 2;
       }
-    </style>
+    
+ body.member{color-scheme:dark;background:#0e0f10;color:#f7f5f0;min-height:100vh}
+ .member header{background:#080809;border-color:#a98245;border-width:1px}
+ .member header strong,.member h2,.member header small{color:#e8d5ae}
+ .member article,.member dialog{background:#18191a;color:#f7f5f0;border-color:#494136}
+ .member small{color:#cfc7ba}
+ .member input,.member select,.member button,.member a{background:#101112;color:#f7f5f0;border-color:#706453;accent-color:#e8d5ae}
+ .member .primary{background:#e8d5ae;color:#17130c;border-color:#e8d5ae}
+ .member .hint,.member .tag{background:#25211b;color:#f4e2c2;border:1px solid #765f3d}
+ .member nav,.member hr{border-color:#a98245}
+ .member :focus-visible{outline:2px solid #f5da98;outline-offset:3px}
+ .member button:hover,.member a:hover{border-color:#e8d5ae}
+ </style>
   </head>
   <body>
     <header>
@@ -216,9 +228,9 @@
         }
       }
       function login() {
-        info = null;
+        info = null; document.body.classList.remove("member");
         $("app").innerHTML =
-          `<article class=small><h1>法人ご予約窓口</h1><p>招待を受けた部門の共通コードでログインしてください。</p><form onsubmit="event.preventDefault();act('login',{key:this.elements.key.value})"><label>法人コード<input name=key required type=password autocomplete=current-password></label><button class=primary>ログイン</button></form><small>特別法人ご優待制度への招待は別途ご案内します。</small></article>`;
+          `<article class=small><h1>法人ご予約窓口</h1><p>招待を受けた部門の共通コードでログインしてください。</p><form onsubmit="event.preventDefault();act('login',{key:this.elements.key.value})"><label>法人コード<input name=key required type=password autocomplete=current-password></label><button class=primary>ログイン</button></form></article>`;
       }
       async function home() {
         info = await api("home");
@@ -274,11 +286,14 @@
         }
       }
       function render() {
+ document.body.classList.toggle('member', !staff && !!info.benefit)
+ if(!staff && !info.benefit && tab==='history')tab='home'
+ 
         const links = staff
           ? { home: "法人管理", history: "予約・時間指定" }
           : {
               home: "予約受付",
-              history: "優待予約履歴",
+              ...(info.benefit ? {history:"優待予約履歴"} : {}),
               year: "年間予定",
               prefs: "配信設定",
             };
@@ -321,7 +336,7 @@
         }
         if (!info.benefit) {
           $("view").innerHTML =
-            `<article><h2>通常のご予約</h2><p>通常予約は事前決済が必要です。空席確認とお支払いは公式予約画面でお手続きください。通常予約の内容は確認メールでご確認いただけます。</p><a class=primary href="/book">公式予約画面へ →</a></article><details><summary>別途、優待の招待を受けた法人様</summary><article><label>優待招待コード<input type=password id=invite autocomplete=off></label><button onclick="act('redeem',{key:$('invite').value})">優待を有効にする</button></article></details>`;
+            `<article><h2>通常のご予約</h2><p>通常予約は事前決済が必要です。空席確認とお支払いは公式予約画面でお手続きください。通常予約の内容は確認メールでご確認いただけます。</p><a class=primary href="/book">公式予約画面へ →</a></article>${info.invited ? `<details open><summary>特別法人ご優待制度へのご招待</summary><article><label>優待招待コード<input type=password id=invite autocomplete=off></label><button onclick="act('redeem',{key:$('invite').value})">優待を有効にする</button></article></details>` : ""}`;
           return;
         }
         $("view").innerHTML =
@@ -420,6 +435,7 @@
       });
       $("secret").addEventListener("close", () => ($("code").value = ""));
       task(home);
-    </script>
+ window.addEventListener('focus',()=>{if(!busy && info && !staff && !info.benefit && !info.invited && tab==='home')task(home)})
+ </script>
   </body>
 </html>

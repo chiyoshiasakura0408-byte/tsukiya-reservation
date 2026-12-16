@@ -177,6 +177,7 @@ def dashboard(c, org):
         ]
     else:
         data.update({k: org[k] for k in ("name", "benefit", "invoice", "prefs")})
+        data["invited"] = bool(org["invitation"] and (org["expires"] or 0) > time.time() and not org["benefit"])
         data["courses"] = [
             dict(
                 period=concierge_menu.display_period(x),
@@ -186,6 +187,8 @@ def dashboard(c, org):
             )
             for x in concierge_menu.catalog()["courses"]
         ]
+    if not admin and not org["benefit"]:
+        return dict(data, requests=[])
     rows = c.execute(
         """SELECT q.*,o.name,r.status,r.visit_at,r.party_size,r.seating_area,r.amount,r.counter_charter
         FROM corp_request q JOIN corp_dept o ON o.id=q.dept LEFT JOIN reservations r ON q.rid=r.id

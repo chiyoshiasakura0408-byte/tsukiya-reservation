@@ -75,6 +75,21 @@ class Portal(unittest.TestCase):
             pay=kw.get("pay", "当日払い"),
         )
 
+    def test_visibility(self):
+        self.assertTrue(self.api(1, "home")["invited"])
+        self.assertFalse(self.api(2, "home")["invited"])
+        with app.con() as c:
+            c.execute("UPDATE corp_dept SET expires=0 WHERE id=1")
+        self.assertFalse(self.api(1, "home")["invited"])
+        self.api(1, "redeem", expect=400, key=self.key)
+        key=self.api(0,"invite",id=1)["key"]
+        self.api(1,"redeem",key=key)
+        self.assertFalse(self.api(1,"home")["invited"])
+        self.api(1,"book",**self.book(4,"PRIVATE1"))
+        self.api(0,"revoke",id=1)
+        self.assertEqual(self.api(1,"home")["requests"],[])
+        self.assertEqual(len(self.api(0,"home")["requests"]),1)
+
     def test_isolation(self):
         self.assertFalse(self.api(1, "home")["benefit"])
         self.api(1, "slots", expect=400, day=self.day, party=3)
