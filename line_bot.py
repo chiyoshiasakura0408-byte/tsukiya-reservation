@@ -17,6 +17,26 @@ from datetime import datetime, timezone, timedelta
 MAX_BODY = 1024 * 1024
 
 
+def booking_payment_label(status, source, method, paid_by, paid_at, invoice):
+    if status == 'ERROR':
+        return '要確認'
+    if paid_by or paid_at:
+        if status != 'CONFIRMED':
+            return '要確認'
+        if paid_by == 'BANK':
+            return '振込確認済み'
+        if paid_by == 'SQUARE':
+            return '決済済み（Square）'
+        return '入金確認済み' if paid_at else '要確認'
+    if status == 'INVOICED':
+        return '請求済み・未決済'
+    if status == 'PENDING':
+        return '振込待ち' if method == 'BANK' else '未決済'
+    if source == 'DIRECT' and method != 'BANK' and not invoice:
+        return '当日精算'
+    return '入金未確認・要確認'
+
+
 def tomorrow_list(c, event, staff_ids, group):
     msg = event.get('message', {})
     if (event.get('type') != 'message' or msg.get('type') != 'text'
@@ -32,16 +52,16 @@ def tomorrow_list(c, event, staff_ids, group):
     stamp = event.get('timestamp')
     now = datetime.fromtimestamp(stamp / 1000, line_reservations.JST) if stamp else datetime.now(line_reservations.JST)
     day = (now.date() + timedelta(days=1)).isoformat()
-    rows = c.execute("""SELECT visit_at, seating_area, guest_name, party_size, status
+    rows = c.execute("""SELECT visit_at, seating_area, guest_name, party_size, status,
+            source, payment_method, payment_source, payment_confirmed_at, square_invoice_id
         FROM reservations WHERE substr(visit_at,1,10)=?
         AND status IN ('CONFIRMED','PENDING','INVOICED','ERROR')
         ORDER BY visit_at, seating_area, id""", (day,)).fetchall()
     seats = {'COUNTER':'本店 カウンター', 'PRIVATE1':'別邸 個室①',
              'PRIVATE2':'別邸 個室②', 'PRIVATE3':'別邸 個室③'}
-    flags = {'PENDING':'（未決済）', 'INVOICED':'（請求済み）', 'ERROR':'（要確認）'}
     lines = [f'【明日の予約】{day}', f'{len(rows)}組・{sum(r[3] for r in rows)}名' if rows else 'ご予約はありません。']
-    for visit, area, name, count, status in rows:
-        lines.append(f'{visit[11:16]}　{seats.get(area, area or "席未設定")}\n{name}様　{count}名{flags.get(status, "")}')
+    for visit, area, name, count, *payment in rows:
+        lines.append(f'{visit[11:16]}　{seats.get(area, area or "席未設定")}\n{name}様　{count}名\n決済：{booking_payment_label(*payment)}')
     line_reservations.notify(c, '\n'.join(lines), dest)
     return True
 
