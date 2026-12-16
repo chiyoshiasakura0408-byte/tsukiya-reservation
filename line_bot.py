@@ -12,9 +12,38 @@ import concierge
 import supplies
 import staff_faq
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 MAX_BODY = 1024 * 1024
+
+
+def tomorrow_list(c, event, staff_ids, group):
+    msg = event.get('message', {})
+    if (event.get('type') != 'message' or msg.get('type') != 'text'
+            or msg.get('text', '').strip() not in ('あしたの予約', '明日の予約')):
+        return False
+    src = event.get('source', {})
+    if group and src.get('type') == 'group' and src.get('groupId') == group:
+        dest = group
+    elif src.get('type') == 'user' and src.get('userId') in staff_ids:
+        dest = src['userId']
+    else:
+        return False
+    stamp = event.get('timestamp')
+    now = datetime.fromtimestamp(stamp / 1000, line_reservations.JST) if stamp else datetime.now(line_reservations.JST)
+    day = (now.date() + timedelta(days=1)).isoformat()
+    rows = c.execute("""SELECT visit_at, seating_area, guest_name, party_size, status
+        FROM reservations WHERE substr(visit_at,1,10)=?
+        AND status IN ('CONFIRMED','PENDING','INVOICED','ERROR')
+        ORDER BY visit_at, seating_area, id""", (day,)).fetchall()
+    seats = {'COUNTER':'本店 カウンター', 'PRIVATE1':'別邸 個室①',
+             'PRIVATE2':'別邸 個室②', 'PRIVATE3':'別邸 個室③'}
+    flags = {'PENDING':'（未決済）', 'INVOICED':'（請求済み）', 'ERROR':'（要確認）'}
+    lines = [f'【明日の予約】{day}', f'{len(rows)}組・{sum(r[3] for r in rows)}名' if rows else 'ご予約はありません。']
+    for visit, area, name, count, status in rows:
+        lines.append(f'{visit[11:16]}　{seats.get(area, area or "席未設定")}\n{name}様　{count}名{flags.get(status, "")}')
+    line_reservations.notify(c, '\n'.join(lines), dest)
+    return True
 
 
 def connect(db):
@@ -94,10 +123,13 @@ def receive(db, raw, signature):
             staff_ids.discard(None)
             staff_ids.discard('')
             # Existing booking, inventory and shift workflows always take priority.
+            lookups = {e['webhookEventId'] for e in new_events
+                       if tomorrow_list(c, e, staff_ids, __import__('line_delivery').TARGET)}
+            claimed |= lookups
             import vip_liff
-            vip_events = {e["webhookEventId"] for e in new_events if vip_liff.owner_reply(c,e)}
+            vip_events = {e["webhookEventId"] for e in new_events if e["webhookEventId"] not in lookups and vip_liff.owner_reply(c,e)}
             claimed |= vip_events
-            claimed |= line_reservations.ingest(c, raw, signature, {"events":[e for e in new_events if e["webhookEventId"] not in vip_events]})
+            claimed |= line_reservations.ingest(c, raw, signature, {"events":[e for e in new_events if e["webhookEventId"] not in (vip_events | lookups)]})
             claimed |= supplies.ingest(c, events, os.getenv('APP_BASE_URL', '').strip().rstrip('/'))
             faq_events = []
             for e in new_events:
