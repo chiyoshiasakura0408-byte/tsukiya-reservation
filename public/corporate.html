@@ -40,7 +40,7 @@
         font-size: 23px;
       }
       header small {
-        font-size: 16px;
+        font-size: 13px;
         color: #dfc586;
         letter-spacing: 0.13em;
       }
@@ -147,6 +147,7 @@
     
  body.member{color-scheme:dark;background:#0e0f10;color:#f7f5f0;min-height:100vh}
  .member header{background:#080809;border-color:#a98245;border-width:1px}
+ .member header small {font-size:16px}
  .member header strong,.member h2,.member header small{color:#e8d5ae}
  .member article,.member dialog{background:#18191a;color:#f7f5f0;border-color:#494136}
  .member small{color:#cfc7ba}
@@ -168,13 +169,15 @@
       }
       #day { -webkit-appearance: none; appearance: none; }
       #day::-webkit-date-and-time-value { margin: 0; text-align: left; }
+      .vipTitle, .member .regularTitle { display:none; }
+      .member .vipTitle { display:inline; }
     </style>
   </head>
   <body>
     <header>
       <div>
         <strong>西天満つきや</strong><br /><small
-          >VIP corporation lounge</small
+          ><span class="regularTitle">Private Corporate Reservations</span><span class="vipTitle">VIP corporation lounge</span></small
         >
       </div>
     </header>
