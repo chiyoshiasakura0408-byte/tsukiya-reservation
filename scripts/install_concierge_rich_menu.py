@@ -38,6 +38,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--liff-id',default='')
+    parser.add_argument('--translate-existing', action='store_true')
     args = parser.parse_args()
     if IMAGE.stat().st_size > 1000000:raise ValueError('Rich menu image exceeds 1 MB')
     token = os.environ['CONCIERGE_LINE_CHANNEL_ACCESS_TOKEN']
@@ -78,6 +79,21 @@ def main():
     backup = Path(os.environ.get('DATA_DIR', '.')) / 'concierge-rich-menu-backup.json'
     if not backup.exists():
         backup.write_text(json.dumps({'previousDefault': previous}), encoding='utf-8')
+    if args.translate_existing:
+        if not previous:
+            raise SystemExit('missing default')
+        old = api('richmenu/' + previous)
+        areas = old['areas']
+        if len(areas) != 3 or areas[2]['action'].get('text') not in ('Contact Your Concierge','VIP担当に相談'):
+            raise SystemExit('unrecognized menu')
+        for target, source in zip(spec['areas'], areas):
+            target['bounds'] = source['bounds']
+        if areas[0]['action']['type'] == 'uri':
+            spec['areas'][0]['action'] = dict(areas[0]['action'], label='ご予約')
+        if api('richmenu/' + previous + '/content', image=True) != IMAGE.read_bytes():
+            raise SystemExit('different image')
+        api('richmenu/validate','POST',spec)
+        (backup.parent / 'concierge-ja-previous').write_text(previous)
     menus = api('richmenu/list')['richmenus']
     match = next((m for m in menus if m.get('chatBarText') == spec['chatBarText'] and m['name'] == spec['name'] and m['areas'] == spec['areas']), None)
     rich_id = match['richMenuId'] if match else api('richmenu', 'POST', spec)['richMenuId']

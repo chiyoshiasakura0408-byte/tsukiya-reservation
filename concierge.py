@@ -608,7 +608,28 @@ def status(db):
             c.close()
 
 
+def migrate_line_menu_ja():
+    import subprocess, sys
+    from pathlib import Path
+    marker = Path(os.environ.get('DATA_DIR', '.')) / 'concierge-ja-20261216.done'
+    if marker.exists() or not os.getenv('CONCIERGE_LINE_CHANNEL_ACCESS_TOKEN'):
+        return
+    script = Path(__file__).parent / 'scripts/install_concierge_rich_menu.py'
+    try:
+        result = subprocess.run([sys.executable, str(script), '--apply', '--translate-existing'],
+                                capture_output=True, text=True, timeout=180)
+        if result.returncode == 0:
+            marker.touch()
+            print('VIP_MENU_JA verified', flush=True)
+        else:
+            print('VIP_MENU_JA skipped', result.stderr.splitlines()[-1:] if result.stderr.strip() in ('missing default','unrecognized menu','different image') else result.returncode, flush=True)
+    except Exception as exc:
+        print('VIP_MENU_JA error', type(exc).__name__, flush=True)
+
+
 def loop(db):
+    if os.getenv('RENDER_SERVICE_ID') == 'srv-dae0itv40ujc73d9sej0':
+        threading.Thread(target=migrate_line_menu_ja, daemon=True).start()
     while True:
         try:
             deliver(db)
