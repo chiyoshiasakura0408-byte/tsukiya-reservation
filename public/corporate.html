@@ -285,7 +285,6 @@
             $("code").value = r.key;
             $("secret").showModal();
           }
-          if (op === "prefs") alert("配信希望を保存しました。");
           if (op === "book") tab = "history";
           if (op === "login" || op === "redeem") tab = "home";
           await home();
@@ -307,7 +306,6 @@
               home: "予約受付",
               ...(info.benefit ? {history:"優待予約履歴"} : {}),
               year: "年間予定",
-              prefs: "配信設定",
             };
         const count = info.requests.filter((r) => r.state === "要確認").length;
         $("app").innerHTML =
@@ -332,18 +330,6 @@
                   `<article><small>${esc(c.period)}</small><h2>${esc(c.name)}</h2>${yen(c.price)} ／ 名（税込）<p>${esc(c.description)}</p></article>`,
               )
               .join("");
-          return;
-        }
-        if (tab === "prefs") {
-          $("view").innerHTML =
-            "<article><h2>配信希望</h2>登録メール宛のご案内希望を記録します。自動配信は現在停止中です。" +
-            ["季節のコース", "入荷案内", "空席案内", "法人限定案内"]
-              .map(
-                (s) =>
-                  `<label><input type=checkbox value="${s}" ${JSON.parse(info.prefs).includes(s) ? "checked" : ""}> ${s}</label>`,
-              )
-              .join("") +
-            `<button onclick="act('prefs',{prefs:Array.from(document.querySelectorAll('input:checked'),i=>i.value)})">保存</button></article>`;
           return;
         }
         if (!info.benefit) {
@@ -425,7 +411,7 @@
           info.departments
             .map(
               (d) =>
-                `<article><h2>${esc(d.name)}</h2>${esc(d.email)}<p class=tag>${!d.enabled ? "利用停止" : d.benefit ? "優待適用中" : d.expires * 1000 > Date.now() ? "優待招待中" : "通常法人"} ／ 請求書払い${d.invoice ? "可" : "不可"}</p><p>配信希望　${esc(JSON.parse(d.prefs).join("・") || "なし")}</p>${d.enabled && !d.benefit ? button("invite", d.id, "優待招待コードを発行") : ""}${d.benefit || d.expires ? button("revoke", d.id, "優待・招待を解除") : ""}<button onclick="act('credit',{id:${d.id},approved:${!d.invoice}})">請求書払いを${d.invoice ? "停止" : "承認"}</button>${button("rotate", d.id, d.enabled ? "法人コード再発行" : "再開してコード発行")}${d.enabled ? button("suspend", d.id, "利用停止") : ""}</article>`,
+                `<article><h2>${esc(d.name)}</h2>${esc(d.email)}<p class=tag>${!d.enabled ? "利用停止" : d.benefit ? "優待適用中" : d.expires * 1000 > Date.now() ? "優待招待中" : "通常法人"} ／ 請求書払い${d.invoice ? "可" : "不可"}</p>${d.enabled && !d.benefit ? button("invite", d.id, "優待招待コードを発行") : ""}${d.benefit || d.expires ? button("revoke", d.id, "優待・招待を解除") : ""}<button onclick="act('credit',{id:${d.id},approved:${!d.invoice}})">請求書払いを${d.invoice ? "停止" : "承認"}</button>${button("rotate", d.id, d.enabled ? "法人コード再発行" : "再開してコード発行")}${d.enabled ? button("suspend", d.id, "利用停止") : ""}</article>`,
             )
             .join("");
       }

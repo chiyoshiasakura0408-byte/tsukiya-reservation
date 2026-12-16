@@ -40,7 +40,7 @@ def schema(c):
       id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
       credential TEXT NOT NULL UNIQUE, enabled INTEGER DEFAULT 1, benefit INTEGER DEFAULT 0,
       invitation TEXT, expires INTEGER, invoice INTEGER DEFAULT 0,
-      prefs TEXT DEFAULT '[]', updated TEXT);
+      updated TEXT);
     CREATE TABLE IF NOT EXISTS corp_session(
       signature TEXT PRIMARY KEY, dept INTEGER, expires INTEGER);
     CREATE TABLE IF NOT EXISTS corp_request(
@@ -173,10 +173,10 @@ def dashboard(c, org):
     if admin:
         data["departments"] = [
             dict(x) for x in c.execute("""SELECT id,name,email,enabled,benefit,invoice,
-            expires,prefs FROM corp_dept ORDER BY id DESC""")
+            expires FROM corp_dept ORDER BY id DESC""")
         ]
     else:
-        data.update({k: org[k] for k in ("name", "benefit", "invoice", "prefs")})
+        data.update({k: org[k] for k in ("name", "benefit", "invoice")})
         data["invited"] = bool(org["invitation"] and (org["expires"] or 0) > time.time() and not org["benefit"])
         data["courses"] = [
             dict(
@@ -298,17 +298,6 @@ def action(app, c, op, x, org):
                 (oid,),
             )
             c.execute("INSERT INTO corp_log VALUES(?,?,?)", (oid, op, now))
-            return {}
-        if op == "prefs":
-            require(
-                isinstance(x["prefs"], list)
-                and set(x["prefs"])
-                <= set(["季節のコース", "入荷案内", "空席案内", "法人限定案内"])
-            )
-            c.execute(
-                "UPDATE corp_dept SET prefs=?,updated=? WHERE id=?",
-                (json.dumps(x["prefs"]), now, oid),
-            )
             return {}
         require(org["benefit"], "優待には別途招待が必要です。")
         if op == "slots":
