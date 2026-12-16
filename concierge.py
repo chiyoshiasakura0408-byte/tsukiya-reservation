@@ -284,9 +284,9 @@ def respond(c, user, command, lookup, courses, base_url):
     cfg=vip_liff.config(c)
     if cfg['liff_id'] and cfg['channel_id'] and (command in ('空席案内','1部・2部通し予約','時間指定（個室）') or command.startswith(('calendar:','visit:','予約リクエスト')) or re.match(r'^\d{4}-\d{2}-\d{2}\s+\d+名',command)):
         c.execute("UPDATE concierge_customers SET state='{}' WHERE user_id=?",(user,))
-        return [{'type':'template','altText':'Reservations',
-                 'template':{'type':'buttons','title':'Reservations','text':'17:00〜21:00の希望時間をご指定いただけます。受付開始前の日程もリクエスト可能です。',
-                             'actions':[{'type':'uri','label':'Reservations','uri':'https://liff.line.me/'+cfg['liff_id']}]}}]
+        return [{'type':'template','altText':'ご予約',
+                 'template':{'type':'buttons','title':'ご予約','text':'17:00〜21:00の希望時間をご指定いただけます。受付開始前の日程もリクエスト可能です。',
+                             'actions':[{'type':'uri','label':'ご予約','uri':'https://liff.line.me/'+cfg['liff_id']}]}}]
     if (command in ('1部・2部通し予約','時間指定（個室）') or re.search(r'通し|時間指定', command)) and not vip_access.approved(c, user):
         return [text_message('通し予約は承認済みVIPのお客様専用です。通常予約は18:00・20:30の二部制です。')]
     request_match = re.fullmatch(r'予約リクエスト(?: (\d{4}-\d{2}-\d{2}) (\d+)名)?', command)
@@ -389,26 +389,26 @@ def respond(c, user, command, lookup, courses, base_url):
                 {'type': 'template', 'altText': 'お席をお選びください', 'template': {'type': 'buttons', 'text': 'ご希望のお席・お時間をお選びください', 'actions': actions}}] + extra
     if command == 'VIP担当に相談':
         c.execute("UPDATE concierge_customers SET state='vip-chat' WHERE user_id=?", (user,))
-        return [text_message('Please send us your inquiry.')]
+        return [text_message('Please send us your inquiry.' if language == 'en' else 'お問い合わせ内容をこちらにお送りください。')]
     state = c.execute('SELECT state FROM concierge_customers WHERE user_id=?', (user,)).fetchone()[0]
     if state == 'vip-chat' and command not in ('メニュー', 'キャンセル'):
         if len(command)>2000:return [text_message('ご相談は2000文字以内でお送りください。')]
         import concierge_ai
         try:result=concierge_ai.vip_reply(command)
         except Exception:result={'needs_owner':True}
-        if result['needs_owner']:return submit_request(c,user,command,base_url)
+        if result['needs_owner']:return submit_request(c,user,command,base_url,language)
         return [text_message(result['answer'])]
     if state.startswith('preference:') and command not in ('メニュー', 'キャンセル'):
         command = 'ご案内内容：'+state.removeprefix('preference:')+'\nお客様のご返答：'+command
         state = 'request'
     if state == 'request' and command not in ('メニュー', 'キャンセル'):
-        return submit_request(c,user,command,base_url)
+        return submit_request(c,user,command,base_url,language)
     c.execute("UPDATE concierge_customers SET state='{}' WHERE user_id=?", (user,))
     return [text_message('西天満つきやのコンシェルジュでございます。\n\nお席のご相談や、お料理のご案内を承ります。\n\nご希望の項目を、下の「ご案内メニュー」からお選びください ↓')]
 
 
 
-def submit_request(c, user, command, base_url):
+def submit_request(c, user, command, base_url, language='ja'):
     if len(command) > 2000:
         return [text_message('ご相談は2000文字以内でお送りください。')]
     request_id = uuid.uuid4().hex[:12]
@@ -417,7 +417,7 @@ def submit_request(c, user, command, base_url):
     owner = setting(c, 'owner')
     if owner:
         enqueue(c, owner, [text_message('【VIPからのご相談】受付 ' + request_id + '\n' + (profile(c, user).get('name', '未連携のお客様') + '様\n') + command + '\n回答はこちら：' + base_url + '/concierge', False)], channel='owner', kind='request')
-    return [text_message('We will forward your inquiry to our VIP concierge team. Please allow us some time to respond.')]
+    return [text_message('We will forward your inquiry to our VIP concierge team. Please allow us some time to respond.' if language == 'en' else 'お問い合わせを承りました。VIP担当よりご返信いたしますので、今しばらくお待ちください。')]
 
 
 def receive(db, raw, signature, lookup, courses, base_url):

@@ -13,15 +13,15 @@ IMAGE = ROOT / 'public/images/concierge-rich-menu-v3.jpg'
 
 def definition(liff_id=""):
     items = [
-        (0, 124, 768, 544, 'Reservations', 'Reservations'),
-        (768, 124, 768, 544, 'Seasonal Calendar', 'Seasonal Calendar'),
-        (0, 668, 1536, 356, 'Contact Concierge', 'Contact Your Concierge'),
+        (0, 124, 768, 544, 'ご予約', 'ご予約'),
+        (768, 124, 768, 544, '年間スケジュール', '年間スケジュール'),
+        (0, 668, 1536, 356, 'VIP担当に相談', 'VIP担当に相談'),
     ]
     spec = {
         'size': {'width': 1536, 'height': 1024},
         'selected': True,
         'name': 'tsukiya-concierge-' + hashlib.sha256(IMAGE.read_bytes()).hexdigest()[:12],
-        'chatBarText': 'Menu',
+        'chatBarText': 'ご案内メニュー',
         'areas': [{'bounds': dict(zip(('x', 'y', 'width', 'height'), (x, y, w, h))),
                    'action': {'type': 'message', 'label': label, 'text': command}}
                   for x, y, w, h, label, command in items],
@@ -30,7 +30,7 @@ def definition(liff_id=""):
     if liff_id:
         import re
         if not re.fullmatch(r'\d{6,20}-[A-Za-z0-9]{5,30}', liff_id):raise ValueError('Invalid LIFF ID')
-        spec['areas'][0]['action']={'type':'uri','label':'Reservations','uri':'https://liff.line.me/'+liff_id}
+        spec['areas'][0]['action']={'type':'uri','label':'ご予約','uri':'https://liff.line.me/'+liff_id}
     return spec
 
 
@@ -79,7 +79,7 @@ def main():
     if not backup.exists():
         backup.write_text(json.dumps({'previousDefault': previous}), encoding='utf-8')
     menus = api('richmenu/list')['richmenus']
-    match = next((m for m in menus if m['name'] == spec['name'] and m['areas'] == spec['areas']), None)
+    match = next((m for m in menus if m.get('chatBarText') == spec['chatBarText'] and m['name'] == spec['name'] and m['areas'] == spec['areas']), None)
     rich_id = match['richMenuId'] if match else api('richmenu', 'POST', spec)['richMenuId']
     try:
         installed_image = api('richmenu/' + rich_id + '/content', image=True)
@@ -92,7 +92,7 @@ def main():
     api('user/all/richmenu/' + rich_id, 'POST')
     assert api('user/all/richmenu')['richMenuId'] == rich_id
     current = api('richmenu/' + rich_id)
-    assert current['areas'] == spec['areas'] and current['selected'] is True
+    assert current['chatBarText'] == spec['chatBarText'] and current['areas'] == spec['areas'] and current['selected'] is True
     downloaded = api('richmenu/' + rich_id + '/content', image=True)
     assert hashlib.sha256(downloaded).digest() == hashlib.sha256(IMAGE.read_bytes()).digest()
     (backup.parent / 'concierge-rich-menu-ready').write_text(rich_id, encoding='utf-8')

@@ -41,7 +41,7 @@ def catalog():
 
 
 def annual_courses(courses):
-    lines = ['【Seasonal Calendar】', annual_years()]
+    lines = ['【季節のコース案内】', annual_years()]
     for item in catalog()['courses']:
         lines.append(display_period(item) + '\n' + item['name'] + f"\nお一人様 ¥{item['price']:,}（税込）")
     lines.append('季節の目安です。入荷状況により、ご提供期間・内容が変わる場合がございます。')
@@ -141,9 +141,9 @@ def annual_message(language="ja"):
                 {'type':'text','text':item['name_en'] if en else item['name'],'size':'md','wrap':True,'weight':'bold','color':'#F5F0E4'},
                 {'type':'text','text':f"JPY {item['price']:,} per guest (tax included)" if en else f"お一人様 ¥{item['price']:,}（税込）",'size':'sm','color':'#D8D2C6'},
                 {'type':'text','text':'Explore this course ›' if en else 'コースのご紹介へ ›','size':'md','color':'#D8D2C6'}]})
-    return {'type':'flex','altText':'Seasonal Calendar '+annual_years()+'：コースをタップして詳細をご覧ください',
+    return {'type':'flex','altText':'Seasonal Calendar' if en else '季節のコース案内 '+annual_years()+'：コースをタップして詳細をご覧ください',
         'contents':{'type':'bubble','size':'mega','body':{'type':'box','layout':'vertical','backgroundColor':'#0B0B09','spacing':'md','contents':[
-            {'type':'text','text':'Seasonal Calendar','size':'xl','weight':'bold','color':'#F5F0E4'},
+            {'type':'text','text':'Seasonal Calendar' if en else '季節のコース案内','wrap':True,'size':'xl','weight':'bold','color':'#F5F0E4'},
             {'type':'text','text':annual_years().replace('年','').replace('〜','–') if en else annual_years(),'size':'sm','color':'#D8D2C6'},
             *rows,{'type':'text','text':'Seasonal availability is approximate. Dates and menus may change depending on supply.' if en else '季節の目安です。入荷状況により、ご提供期間・内容が変わる場合がございます。','size':'xs','wrap':True,'color':'#D8D2C6'}]}}}
 
