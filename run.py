@@ -3185,6 +3185,8 @@ class Handler(
         u = urlparse(self.path)
         p = u.path
 
+        if p in ("/guest", "/guest/"):
+            return self.send_html((BASE / "guest.html").read_text(encoding="utf-8"), loader=False)
         if gpt_reservations.handle_get(self, sys.modules[__name__], p, parse_qs(u.query)):
             return
 
@@ -3521,7 +3523,10 @@ class Handler(
             if not self.auth():
                 return self.redirect("/login")
             f = BASE / "public" / "reservations.html"
-            return self.send_html(f.read_text(encoding="utf-8"))
+            html = f.read_text(encoding="utf-8")
+            anchor = '<div id="directContext"'
+            html = html.replace(anchor, (BASE / "guest_admin.html").read_text(encoding="utf-8") + anchor, 1)
+            return self.send_html(html)
 
         if p == "/customers":
             if not self.auth():
@@ -3908,6 +3913,9 @@ class Handler(
             self.close_connection = True
             return self.send_json({"error": "request too large"}, 413)
 
+        if p == "/api/guest-club":
+            import guest_club
+            return guest_club.handle(self, sys.modules[__name__])
         if guest_passkey_path:
             return guest_passkeys.handle_post(self, sys.modules[__name__], p)
 
@@ -5786,6 +5794,9 @@ class Handler(
 if __name__ == "__main__":
     c = con()
     c.close()
+    import guest_club
+    guest_club.init(sys.modules[__name__])
+    threading.Thread(target=guest_club.loop, args=(sys.modules[__name__],), daemon=True).start()
     import memory_diagnostics
     memory_diagnostics.start(sys.modules[__name__])
     threading.Thread(target=guest_service.loop, args=(sys.modules[__name__],), daemon=True).start()

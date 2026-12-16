@@ -476,6 +476,10 @@ def receive(db, raw, signature, lookup, courses, base_url):
                         continue
                     c.execute('INSERT INTO concierge_customers(user_id) VALUES (?) ON CONFLICT(user_id) DO UPDATE SET active=1', (user,))
                     command = concierge_menu.event_command(e)
+                    if enabled and isinstance(command, str) and command.startswith('同伴予約'):
+                        import guest_club
+                        if guest_club.line_event(c,user,command):
+                            continue
                     if enabled or command in ('退会','VIP退会','退会する','VIP退会を確定','VIP退会をやめる'):
                         enqueue(c, user, respond(c, user, command, cached_lookup, courses, base_url))
                     elif command == '配信停止':
@@ -506,6 +510,12 @@ def deliver(db):
                 current = c.execute('SELECT state FROM concierge_outbox WHERE id=?', (row['id'],)).fetchone()
                 if not current or current['state'] != 'pending':
                     continue
+                if row['kind'] == 'guest-club':
+                    import guest_club
+                    if not guest_club.valid_delivery(c,row):
+                        with c:
+                            c.execute("UPDATE concierge_outbox SET state='cancelled' WHERE id=?",(row['id'],))
+                        continue
                 if row['kind'] == 'accounting-booking-confirmed':
                     import accounting_booking_notices
                     if not accounting_booking_notices.ready(c, row['id']):
@@ -547,7 +557,7 @@ def deliver(db):
                         payload = concierge_ai.owner_messages(payload)
                         # Persist translation before sending, keeping the retry body stable.
                         with c:c.execute('UPDATE concierge_outbox SET payload=? WHERE id=?', (json.dumps(payload,ensure_ascii=False),row['id']))
-                    body = json.dumps({'to': row['user_id'], 'messages': payload, 'notificationDisabled': row['channel'] == 'customer'}).encode()
+                    body = json.dumps({'to': row['user_id'], 'messages': payload, 'notificationDisabled': row['channel'] == 'customer' and row['kind'] != 'guest-club'}).encode()
                     req = urllib.request.Request('https://api.line.me/v2/bot/message/push', data=body, headers={'Authorization': 'Bearer '+token, 'Content-Type': 'application/json', 'X-Line-Retry-Key': row['id']})
                     try:
                         with urllib.request.urlopen(req, timeout=10) as response:

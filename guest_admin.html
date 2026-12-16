@@ -1,0 +1,53 @@
+<style>
+#phoneCard.direct-entry #clubSend{display:none}
+#clubSend{margin:12px 0;padding:12px;border:1px solid #aa9461;border-radius:10px;line-height:1.6}
+#clubSend summary{cursor:pointer;font-weight:bold;padding:8px 0}
+#clubSend input,#clubSend button,#clubSend a{display:block;width:100%;box-sizing:border-box;padding:10px;margin:7px 0;font-size:16px;text-align:center;border-radius:8px}
+#clubSend a{background:#116e48;color:white}
+#clubSend output{overflow-wrap:anywhere}
+</style>
+<details id="clubSend"><summary>同伴予約URL送信</summary>
+<p>初回登録・予約共通のURLです。転送先ではご本人の携帯番号で認証します。</p>
+<label>送信先の携帯電話番号<input id="clubPhone" type="tel" placeholder="090-0000-0000" maxlength="16" autocomplete="off"></label>
+<button id="clubSms" type="button">同伴予約URLをSMSで送信</button>
+<a id="clubShare" target="_blank" rel="noopener">LINEで共有</a>
+<button type="button" id="clubCopy">同伴予約URLをコピー</button>
+<output id="clubStatus" aria-live="polite"></output>
+<a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
+<details id="clubManage"><summary>同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></details>
+<script>
+(()=>{
+const el=id=>document.getElementById('club'+id),url=location.origin+'/guest',status=el('Status')
+el('Share').href='https://line.me/R/share?text='+encodeURIComponent('西天満つきや｜同伴予約・初回登録\n'+url)
+el('Copy').onclick=async()=>{try{await navigator.clipboard.writeText(url);status.textContent='コピーしました。'}catch{status.textContent=url}}
+async function api(action,input={}){
+ const r=await fetch('/api/guest-club',{method:'POST',headers:{'Content-Type':'application/json','X-Tsukiya-Action':'guest-club'},body:JSON.stringify({action:'staff-'+action,...input})})
+ const v=await r.json();if(!r.ok)throw Error(v.error||'ご確認ください');return v
+}
+el('Sms').onclick=async e=>{
+ const mobile=el('Phone').value.trim().replaceAll('-',''),b=e.currentTarget
+ if(!/^0[789]0[0-9]{8}$/.test(mobile)){status.textContent='携帯電話番号をご確認ください。';return}
+ if(!confirm(mobile+' 宛てに同伴予約URLをSMS送信しますか？'))return
+ b.disabled=true;status.textContent='送信中…'
+ try{await api('send',{mobile});status.textContent='SMS送信を受け付けました。';el('Phone').value=''}catch(err){status.textContent=err.message}finally{b.disabled=false}
+}
+async function loadClub(){
+ const area=el('Rows')
+ try{const v=await api('list');area.textContent='LINE連携 '+(v.line?'設定済み':'未設定')+' ／ '+v.rows.length+'名'
+ for(const r of v.rows){
+ let box=document.createElement('div');box.style.cssText='border-top:1px solid #aaa;padding:12px 0;overflow-wrap:anywhere'
+ box.textContent=r.shop+' '+r.nickname+'様・来店'+r.visits+'回'+(r.blocked?' 利用停止':'')+(r.vip===2?' VIP':r.vip?' VIP招待中':'')
+ let paid
+ function action(label,key){const b=document.createElement('button');b.type='button';b.textContent=label;box.append(b)
+ b.onclick=async()=>{const value=Number(paid?.value)
+ if(!confirm(r.nickname+'様 '+label+(key==='settle'?' '+value+'円':'')+'を実行しますか？'))return
+ b.disabled=true;try{await api(key,{mid:r.mid,rid:r.id,paid:value});await loadClub()}catch(err){alert(err.message);b.disabled=false}}}
+ if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
+ paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}
+ if(r.eligible&&!r.vip)action('VIP招待','vip')
+ area.append(box)}
+ }catch(err){area.textContent=err.message}
+}
+el('Manage').ontoggle=()=>{if(el('Manage').open)loadClub()};el('Refresh').onclick=loadClub
+})()
+</script>

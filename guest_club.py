@@ -1,0 +1,321 @@
+"""Guest club. Only the phone verified by the server can read or edit its bookings."""
+import hashlib, hmac, json, os, re, secrets, time, urllib.request, uuid, logging
+from datetime import date, datetime, timedelta, timezone
+from http.cookies import SimpleCookie
+from contextlib import closing
+from functools import lru_cache
+from pathlib import Path
+import concierge
+
+JST=timezone(timedelta(hours=9))
+UNIT=132000
+RANKS=[0,1,3,5,10]
+URL='https://tsukiya-reservation.onrender.com/guest'
+def now(): return datetime.now(JST).replace(tzinfo=None)
+def digest(x): return hashlib.sha256(x.encode()).hexdigest()
+def schema(c):
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS gc_member(phone TEXT PRIMARY KEY,shop TEXT,nickname TEXT,referrer TEXT,uid TEXT UNIQUE,
+      visits INTEGER DEFAULT 0,credit INTEGER DEFAULT 0,sales INTEGER DEFAULT 0,late INTEGER DEFAULT 0,
+      absent INTEGER DEFAULT 0,last REAL DEFAULT 0,vip INTEGER DEFAULT 0,joined REAL);
+    CREATE TABLE IF NOT EXISTS gc_booking(rid INTEGER PRIMARY KEY,phone TEXT,companion TEXT,dislike TEXT,allergy TEXT,
+      result TEXT DEFAULT '',settled INTEGER,created REAL);
+    CREATE INDEX IF NOT EXISTS gc_phone ON gc_booking(phone,result);
+    CREATE TABLE IF NOT EXISTS gc_token(id TEXT PRIMARY KEY,kind TEXT,value TEXT,expires REAL,tries INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS gc_limits(k TEXT,t REAL);
+    CREATE INDEX IF NOT EXISTS gc_time ON gc_limits(t);
+    CREATE TABLE IF NOT EXISTS gc_notices(rid INTEGER,tag TEXT,delivery TEXT UNIQUE,expires REAL,PRIMARY KEY(rid,tag));
+    """)
+def init(app):
+    with closing(concierge.connect(app.DB)) as c: schema(c)
+def get(c,sql,*p):return c.execute(sql,p).fetchone()
+def check(ok,msg='入力内容をご確認ください。'):
+    if not ok: raise ValueError(msg)
+def clean(v,n,required=True):
+    check(isinstance(v,str) and len(v)<=n and not re.search(r'[<>\x00-\x1f]',v))
+    check(not required or v.strip())
+    return v.strip()
+def phone(v):
+    p=clean(v,16).replace('-','')
+    check(re.fullmatch('0[789]0[0-9]{8}',p),'携帯電話番号をご確認ください。')
+    return p
+def token(c,kind,value,ttl):
+    key=secrets.token_urlsafe(32)
+    c.execute('INSERT INTO gc_token VALUES(?,?,?,?,0)',(digest(key),kind,value,time.time()+ttl))
+    return key
+def lookup(c,kind,key):
+    return get(c,'SELECT * FROM gc_token WHERE kind=? AND id=? AND expires>?',kind,digest(key),time.time())
+def throttle(c,keys):
+    t=time.time()
+    c.execute('DELETE FROM gc_limits WHERE t<?',(t-86400,))
+    for key,period,n in keys:
+        check(get(c,'SELECT COUNT(*) FROM gc_limits WHERE k=? AND t>?',key,t-period)[0]<n,'送信回数の上限です。時間をおいてお試しください。')
+    c.executemany('INSERT INTO gc_limits VALUES(?,?)',[(key,t) for key,_,_ in keys])
+def line_ready(c):
+    return bool(os.getenv('CONCIERGE_LINE_CHANNEL_ACCESS_TOKEN') and os.getenv('CONCIERGE_LINE_CHANNEL_SECRET') and concierge.setting(c,'enabled')=='1' and concierge.setting(c,'verified'))
+@lru_cache(maxsize=1)
+def line_id():
+    req=urllib.request.Request('https://api.line.me/v2/bot/info',headers={'Authorization':'Bearer '+os.environ['CONCIERGE_LINE_CHANNEL_ACCESS_TOKEN']})
+    with urllib.request.urlopen(req,timeout=4) as r: return json.load(r)['basicId']
+def line_event(c,user,command):
+    if not isinstance(command,str) or not command.startswith('同伴予約'):return False
+    if command=='同伴予約':
+        text='西天満つきや ご予約・新規登録\n'+URL
+    elif re.fullmatch(r'同伴予約連携 [A-Za-z0-9_-]{43}',command):
+        row=lookup(c,'line',command.split()[1])
+        text='連携できませんでした。会員情報から再度お手続きください。'
+        if row and not get(c,'SELECT 1 FROM gc_member WHERE uid=? AND phone<>?',user,row['value']):
+            c.execute('DELETE FROM gc_token WHERE id=?',(row['id'],))
+            if c.execute('UPDATE gc_member SET uid=? WHERE phone=? AND (uid IS NULL OR uid=?)',(user,row['value'],user)).rowcount:
+                c.execute('UPDATE concierge_customers SET stopped=0 WHERE user_id=?',(user,))
+                text='予約通知のLINE連携が完了しました。\n'+URL
+    else:return False
+    concierge.enqueue(c,user,[{'type':'text','text':text}],kind='guest-club')
+    return True
+
+def active(c,p):
+    return get(c,"""SELECT r.*,b.phone AS owner,b.companion,b.dislike,b.allergy,b.created AS booked
+      FROM gc_booking b JOIN reservations r ON r.id=b.rid WHERE b.phone=? AND b.result='' AND r.status='CONFIRMED'
+      ORDER BY r.visit_at DESC LIMIT 1""",p)
+def eligible(m):
+    return m['visits']>=10 and m['sales']>=1300000 and m['last']<time.time()-365*86400 and not blocked(m)
+def blocked(m):return m['late']>=2 or m['absent']
+def info(c,p):
+    m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
+    if not m:return {'register':True,'mobile':p}
+    r=active(c,p)
+    b=None
+    if r:
+        b=dict(id=r['id'],day=r['visit_at'][:10],clock=r['visit_at'][11:16],seat=int(r['seating_area']!='COUNTER'),
+           party=r['party_size'],amount=r['amount'],course=r['course_name'],reservedFor=r['guest_name'],
+           companionNamed=bool(r['companion']) and r['guest_name']==r['companion'],dislike=r['dislike'],allergy=r['allergy'],
+           duration=r['duration_minutes'],created=r['booked']*1000)
+    return dict(member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['uid'])),
+         state=dict(book=b,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
+def party(v):
+    check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
+    return v
+def stock(app,c,day,n):
+    today=now().date()
+    if not today<=day<=today+timedelta(days=14) or not app.staff_slot_allowed(day,'18:00'):return None
+    ds=day.isoformat()
+    used=get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
+      WHERE substr(r.visit_at,1,10)=? AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')""",ds)[0]
+    if used>=2:return None
+    course,price=app.bookable_course(day)
+    candidates=[None,None]
+    for room in ('COUNTER',*app.ROOMS):
+        idx=int(room!='COUNTER')
+        if candidates[idx] or not app.web_party_allowed(day,room,n):continue
+        if idx and get(c,"SELECT 1 FROM seat_blocks WHERE visit_date=? AND seating_area=? AND time_text='18:00'",ds,room):continue
+        if app.availability_check(c,room,ds+'T18:00',n,None if idx else 1,150)[0]:candidates[idx]=room
+    return dict(areas=candidates,price=price,course=course)
+def enqueue(c,r,tag,text,end):
+    uid=get(c,'SELECT uid FROM gc_member WHERE phone=?',r['owner'])[0]
+    if not uid or not line_ready(c) or not get(c,'SELECT 1 FROM concierge_customers WHERE user_id=? AND active=1 AND stopped=0',uid):return
+    key=concierge.enqueue(c,uid,[dict(type='text',text=text+'\n'+URL)],kind='guest-club')
+    c.execute('INSERT INTO gc_notices VALUES(?,?,?,?)',(r['id'],tag,key,end.replace(tzinfo=JST).timestamp()))
+def valid_delivery(c,row):
+    n=get(c,'SELECT * FROM gc_notices WHERE delivery=?',row['id'])
+    if not n:return time.time()-row['created']<600
+    return n['expires']>time.time() and get(c,"""SELECT 1 FROM reservations r JOIN gc_booking b ON b.rid=r.id JOIN gc_member m ON m.phone=b.phone
+      JOIN concierge_customers u ON u.user_id=m.uid WHERE r.id=? AND r.status='CONFIRMED' AND b.result='' AND m.uid=? AND u.active=1 AND u.stopped=0""",n['rid'],row['user_id'])
+def tick(c):
+    t=now()
+    c.execute('DELETE FROM gc_token WHERE expires<=?',(time.time(),))
+    if not line_ready(c):return
+    for p, in c.execute("SELECT DISTINCT phone FROM gc_booking WHERE result=''"):
+        r=active(c,p)
+        if not r:continue
+        when=datetime.fromisoformat(r['visit_at'][:16])
+        if when<=t:continue
+        main=r['seating_area']=='COUNTER'
+        place='西天満つきや '+('本店（禁煙）' if main else '別邸（喫煙可）')
+        addr='大阪市北区西天満'+('3-10-4' if main else '3-8-7')
+        greeting='おはようございます。\n'
+        foot='\nご来店を心よりお待ちしております。\n＊お料理は一斉スタートです。ご来店時間を厳守いただきますようお願いいたします。\n早めにお着きの際は店内にて待機いただけます。'
+        for days,clock,body in [(4,12,'本日は無料キャンセル受付締め日です。キャンセルされる場合は「予約確認」から「予約をキャンセル」へお進みください。明日よりキャンセル料が100％発生します。'),
+          (1,18,f'ご予約の前日となりましたので、ご連絡いたします。\n明日{when:%H:%M}より、{place}にて{r["party_size"]}名様のお席をご用意しております。'+foot),
+          (0,12,f'本日{when:%H:%M}より、{place}にてお席をご用意しております。\n住所は以下のとおりです。\n{addr}'+foot)]:
+            due=when.replace(hour=clock,minute=0)-timedelta(days=days)
+            key=f'{when.date()}-{days}'
+            if due<=t<due+timedelta(hours=1) and r['booked']<=due.replace(tzinfo=JST).timestamp() and not get(c,'SELECT 1 FROM gc_notices WHERE rid=? AND tag=?',r['id'],key):
+                enqueue(c,r,key,greeting+body,due+timedelta(hours=1))
+def loop(app):
+    while True:
+        try:
+            with closing(app.con()) as c, c:
+                c.execute('BEGIN IMMEDIATE')
+                tick(c)
+        except Exception as ex:logging.error('guest reminder: %s',type(ex).__name__)
+        time.sleep(45)
+
+def settle(c,app,m,r,action,x):
+    p=m['phone']
+    ts=app.now_iso()
+    if action=='settle':
+        check(datetime.fromisoformat(r['visit_at'][:16])<=now(),'来店時刻前です。')
+        paid=x.get('paid')
+        check(type(paid)==int and 1<=paid<=10000000)
+        c.execute('UPDATE gc_member SET visits=visits+1,credit=credit+?,sales=sales+? WHERE phone=?',(max(paid,UNIT),paid,p))
+        c.execute("UPDATE gc_booking SET result='visited',settled=? WHERE rid=?",(paid,r['id']))
+        return
+    absent=action=='absent'
+    when=datetime.fromisoformat(r['visit_at'][:16])
+    check((when<=now()) if absent else (now()<when),'来店日時をご確認ください。')
+    check(r['source']=='DIRECT' and not r['square_invoice_id'] and not r['payment_confirmed_at'],'店舗にお問い合わせください。')
+    late=(when.date()-now().date()).days<=3
+    score=max(i for i,k in enumerate(RANKS) if m['credit']>=k*UNIT)
+    credit=0 if absent else RANKS[max(0,score-1)]*UNIT
+    c.execute('UPDATE gc_member SET credit=?,late=late+?,absent=?,last=?,vip=? WHERE phone=?',
+       (credit,int(late and not absent),int(absent),time.time() if late else m['last'],0 if late else m['vip'],p))
+    c.execute("UPDATE gc_booking SET result=? WHERE rid=?",(action,r['id']))
+    c.execute("""UPDATE reservations SET status='CANCELLED',staff_seen_at=NULL,cancellation_reason='MANUAL',
+      guest_note=COALESCE(guest_note,'')||?,cancelled_at=?,updated_at=? WHERE id=?""",
+      (' 【'+('無断' if absent else '同伴')+'キャンセル'+('・100％請求要確認' if late else '')+'】',ts,ts,r['id']))
+
+def operate(app,c,p,x,a,admin):
+    if admin and a=='list':
+        rows=c.execute("""SELECT m.rowid AS mid,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
+        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN
+        (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
+         WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY r.visit_at IS NULL,r.visit_at,m.joined DESC""")
+        return {'rows':[{**{k:m[k] for k in ('mid','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+    if admin:
+        m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
+        check(m)
+        p=m['phone']
+        if a=='vip':
+            check(eligible(m) and not m['vip'])
+            c.execute('UPDATE gc_member SET vip=1 WHERE phone=?',(p,))
+            if m['uid'] and line_ready(c) and get(c,'SELECT 1 FROM concierge_customers WHERE user_id=? AND active=1 AND stopped=0',m['uid']):
+                concierge.enqueue(c,m['uid'],[dict(type='text',text='VIP会員にご招待いたします。会員情報をご確認ください。\n'+URL)],kind='guest-club')
+        else:
+            check(a in ('settle','absent'))
+            r=active(c,p)
+            check(r and r['id']==x.get('rid'),'登録済みか予約が変更されました。')
+            settle(c,app,m,r,a,x)
+        return {'ok':True}
+    if a=='state':return info(c,p)
+    m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
+    if a=='register':
+        check(not m and x.get('agree') is True)
+        c.execute('INSERT INTO gc_member(phone,shop,nickname,referrer,joined) VALUES(?,?,?,?,?)',
+          (p,clean(x.get('shop'),40),clean(x.get('nickname'),24),clean(x.get('referrer',''),40,False),time.time()))
+        return info(c,p)
+    check(m,'先に会員登録をお願いします。')
+    r=active(c,p)
+    if a=='edit':
+        c.execute('UPDATE gc_member SET shop=?,nickname=? WHERE phone=?',(clean(x.get('shop'),40),clean(x.get('nickname'),24),p))
+    elif a=='connect':
+        check(line_ready(c) and not m['uid'],'LINE連携の設定をご確認ください。')
+        c.execute("DELETE FROM gc_token WHERE kind='line' AND value=?",(p,))
+        return dict(code=token(c,'line',p,600),bot=line_id())
+    elif a=='disconnect':
+        c.execute('UPDATE gc_member SET uid=NULL WHERE phone=?',(p,))
+        c.execute("DELETE FROM gc_token WHERE kind='line' AND value=?",(p,))
+    elif a=='accept':
+        check(m['vip']==1 and not blocked(m))
+        c.execute('UPDATE gc_member SET vip=2 WHERE phone=?',(p,))
+    elif a in ('name','cancel'):
+        check(r and r['id']==x.get('rid') and r['visit_at']==x.get('visit') and r['amount']==x.get('amount'),'予約が更新されました。再読み込みしてください。')
+        if a=='cancel':settle(c,app,m,r,a,x)
+        else:
+            check(datetime.fromisoformat(r['visit_at'][:16])>now())
+            guest=clean(x.get('name',''),48,False)
+            c.execute('UPDATE gc_booking SET companion=? WHERE rid=?',(guest,r['id']))
+            c.execute('UPDATE reservations SET guest_name=?,updated_at=?,staff_seen_at=NULL WHERE id=?',(guest or m['nickname'],app.now_iso(),r['id']))
+    elif a in ('stock','book'):
+        check(not blocked(m) and not r,'現在ご予約をお受けできません。予約確認をご覧ください。')
+        app.booking_blocks.ensure_allowed(c,p)
+        n=party(x.get('party'))
+        if a=='stock':
+            start=now().date()
+            return {d.isoformat():stock(app,c,d,n) for d in (start+timedelta(days=i) for i in range(15))}
+        check(x.get('agree') is True)
+        ds=clean(x.get('day'),10)
+        dt=date.fromisoformat(ds)
+        check(ds==dt.isoformat())
+        opt=stock(app,c,dt,n)
+        seat=x.get('seat')
+        check(opt and type(seat)==int and seat in (0,1) and opt['areas'][seat] and opt['price']*n==x.get('amount'),'空席または料金が変わりました。再度ご確認ください。')
+        area=opt['areas'][seat]
+        guest=clean(x.get('name',''),48,False)
+        dislike=clean(x.get('dislike',''),120,False)
+        allergy=clean(x.get('allergy',''),160,False)
+        note=f"【同伴・当日精算】{m['shop']} {m['nickname']}／苦手：{dislike or '未記入'}／アレルギー：{allergy or '未記入'}"
+        ts=app.now_iso()
+        rid=c.execute("""INSERT INTO reservations(source,status,public_request_id,guest_name,phone,visit_at,party_size,
+        course_name,amount,seating_area,counter_round,duration_minutes,guest_note,cancellation_policy_accepted_at,created_at,updated_at)
+        VALUES('DIRECT','CONFIRMED',?,?,?,?,?,?,?,?,?,150,?,?,?,?)""",
+        ('gc:'+str(uuid.uuid4()),guest or m['nickname'],p,ds+'T18:00',n,opt['course'],opt['price']*n,area,None if seat else 1,note,ts,ts,ts)).lastrowid
+        c.execute('INSERT INTO gc_booking(rid,phone,companion,dislike,allergy,created) VALUES(?,?,?,?,?,?)',(rid,p,guest,dislike,allergy,time.time()))
+        place='別邸（喫煙可）' if seat else '本店（禁煙）'
+        addr='大阪市北区西天満'+('3-8-7' if seat else '3-10-4')
+        enqueue(c,active(c,p),'book',f'ご予約を承りました。\n{ds} 18:00 {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T18:00'))
+    else:raise ValueError('操作を確認してください。')
+    return info(c,p)
+
+def handle(h,app):
+    headers={'Cache-Control':'no-store'}
+    def reply(obj,status=200):return h.send_json(obj,status,headers=headers)
+    if h.headers.get('Origin')!=(app.APP_BASE_URL or URL[:-6]) or h.headers.get('X-Tsukiya-Action')!='guest-club' or not 0<int(h.headers.get('Content-Length','0'))<=8192:
+        return reply({'error':'ページを再読み込みしてください。'},403)
+    try:
+        x=h.read_json()
+        check(isinstance(x,dict))
+        a=clean(x.get('action'),32)
+        admin=a.startswith('staff-')
+        if admin and not h.auth():return reply({'error':'管理画面にログインしてください。'},403)
+        cookies=SimpleCookie(h.headers.get('Cookie',''))
+        key=cookies['__Host-tsguest'].value if '__Host-tsguest' in cookies else ''
+        with closing(app.con()) as c,c:
+            c.execute('BEGIN IMMEDIATE')
+            if a in ('sms','staff-send'):
+                p=phone(x.get('mobile'))
+                ip=h.headers.get('CF-Connecting-IP') or h.client_address[0]
+                throttle(c,[(a+p,60,1),(a+p,86400,6),(a+ip,3600,35),(a,86400,300)])
+                if admin:
+                    body='西天満つきや｜同伴予約専用窓口\n初めての方は携帯番号の認証後に会員登録をお願いします。\n'+URL
+                else:
+                    pin=f'{secrets.randbelow(1000000):06d}'
+                    challenge=secrets.token_urlsafe(24)
+                    proof=hmac.new(app.TWILIO_AUTH_TOKEN.encode(),(challenge+p+pin).encode(),hashlib.sha256).hexdigest()
+                    c.execute('INSERT INTO gc_token VALUES(?,?,?,?,0)',(digest(challenge),'sms',p+proof,time.time()+300))
+                    body='西天満つきや 認証コード '+pin+'（5分間有効）。他の方には教えないでください。'
+                c.commit()
+                try:
+                    result=app.send_sms(p,body=body)
+                    if not result.get('sid'):raise RuntimeError()
+                except Exception:return reply({'error':'SMSの送信を確認できません。少し時間をおいてお試しください。'},503)
+                return reply({'ok':True} if admin else {'challenge':challenge})
+            if a=='verify':
+                challenge=clean(x.get('challenge'),64)
+                row=lookup(c,'sms',challenge)
+                check(row and row['tries']<5,'認証の有効期限または試行回数を超えました。')
+                p=row['value'][:11]
+                pin=clean(x.get('pin'),6)
+                proof=hmac.new(app.TWILIO_AUTH_TOKEN.encode(),(challenge+p+pin).encode(),hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(proof,row['value'][11:]):
+                    c.execute('UPDATE gc_token SET tries=tries+1 WHERE id=?',(row['id'],))
+                    c.commit()
+                    return reply({'error':'認証コードをご確認ください。'},400)
+                c.execute("DELETE FROM gc_token WHERE (kind='sms' AND substr(value,1,11)=?) OR (kind='session' AND value=?)",(p,p))
+                key=token(c,'session',p,2592000)
+                headers['Set-Cookie']='__Host-tsguest='+key+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000'
+                result=info(c,p)
+            elif admin:result=operate(app,c,None,x,a[6:],True)
+            else:
+                session=lookup(c,'session',key)
+                if not session:return reply({'login':True},401)
+                if a=='logout':
+                    c.execute('DELETE FROM gc_token WHERE id=?',(digest(key),))
+                    headers['Set-Cookie']='__Host-tsguest=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'
+                    result={'login':True}
+                else:result=operate(app,c,session['value'],x,a,False)
+            c.commit()
+        return reply(result)
+    except (ValueError,TypeError,KeyError) as ex:return reply({'error':str(ex) if type(ex)==ValueError and str(ex).isascii()==False else '入力内容・予約状況をご確認ください。'},400)
+    except Exception as ex:
+        logging.error('guest endpoint: %s',type(ex).__name__)
+        return reply({'error':'処理結果を確認できません。予約確認をご覧ください。'},503)
