@@ -2474,7 +2474,10 @@ def send_confirmation(r):
     cancel_link = cancellation_url(r)
     cancel_ja = ("人数変更・キャンセルはこちら（2名以上）\n" + cancel_link + "\nリンク先で内容とキャンセル規定をご確認のうえ、お手続きください。キャンセル規定に基づき返金対象額を計算します。Squareカード決済は店舗責任者の確認・承認後に返金し、銀行振込・処理できない場合は店舗で対応します。カード明細への反映には通常さらに2〜7営業日ほどかかる場合があります。") if cancel_link else "キャンセルをご希望の場合は店舗へお問い合わせください。"
     cancel_en = ("Change guest count (minimum 2) or cancel your reservation:\n" + cancel_link + "\nReview the cancellation policy before confirming. Eligible Square card payments are refunded after approval by the restaurant owner. Bank transfers and exceptions require assistance from the restaurant. Card statements may take a further 2–7 business days to reflect refunds.") if cancel_link else "Please contact the restaurant to cancel your reservation."
-    if english:
+    if r["source"] == "CORPORATE":
+        import corporate
+        msg.set_content(corporate.confirmation(r, annex_message(r)))
+    elif english:
         seat_en = holiday_table_label(r, True) or ("Private Room" if str(r["seating_area"]).startswith("PRIVATE") else "Counter")
         msg.set_content(
             f"""Dear {r['guest_name']},
@@ -3084,6 +3087,8 @@ class Handler(
             text = text.replace(email_script, "<script>" + (BASE / "public" / "reservation-email.js").read_text() + "</script>", 1)
         if loader and "</head>" in text and "/crab-loader.js" not in text:
             text = text.replace("</head>", "<script>" + (BASE / "public" / "crab-loader.js").read_text() + "</script></head>", 1)
+        if urlparse(self.path).path == "/" and self.auth():
+            text = text.replace('<a href="/reservations">', '<a href="/corporate-admin">法人予約・招待</a><a href="/reservations">', 1)
         if 'aria-label="管理画面"' in text:
             text += "<script>" + (BASE / "public" / "refund-badge.js").read_text() + "</script>"
             text += "<script>" + (BASE / "public" / "party-adjustments.js").read_text() + "</script>"
@@ -3184,6 +3189,11 @@ class Handler(
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
+
+        if p in ("/corporate", "/corporate-admin"):
+            if p == "/corporate-admin" and not self.auth():
+                return self.redirect("/login")
+            return self.send_html((BASE / "public" / "corporate.html").read_text(encoding="utf-8"), loader=False)
 
         if gpt_reservations.handle_get(self, sys.modules[__name__], p, parse_qs(u.query)):
             return
@@ -3907,6 +3917,13 @@ class Handler(
         if lengths and int(lengths[0]) > limit:
             self.close_connection = True
             return self.send_json({"error": "request too large"}, 413)
+
+        if p == "/api/corporate":
+            if lengths and int(lengths[0]) > 8192:
+                self.close_connection = True
+                return self.send_json({"error":"request too large"}, 413)
+            import corporate
+            return corporate.handle(self, sys.modules[__name__])
 
         if guest_passkey_path:
             return guest_passkeys.handle_post(self, sys.modules[__name__], p)
