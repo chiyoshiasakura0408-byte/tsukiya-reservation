@@ -18,23 +18,13 @@ MAX_BODY = 1024 * 1024
 
 
 def booking_payment_label(status, source, method, paid_by, paid_at, invoice):
-    if status == 'ERROR':
-        return '要確認'
-    if paid_by or paid_at:
-        if status != 'CONFIRMED':
-            return '要確認'
-        if paid_by == 'BANK':
-            return '振込確認済み'
-        if paid_by == 'SQUARE':
-            return '決済済み（Square）'
-        return '入金確認済み' if paid_at else '要確認'
-    if status == 'INVOICED':
-        return '請求済み・未決済'
-    if status == 'PENDING':
-        return '振込待ち' if method == 'BANK' else '未決済'
-    if source == 'DIRECT' and method != 'BANK' and not invoice:
+    if status != 'CONFIRMED':
+        return ''
+    if paid_by in ('BANK', 'SQUARE') or paid_at:
+        return '決済済み'
+    if source == 'DIRECT' and not paid_by and method != 'BANK' and not invoice:
         return '当日精算'
-    return '入金未確認・要確認'
+    return ''
 
 
 def tomorrow_list(c, event, staff_ids, group):
@@ -61,7 +51,10 @@ def tomorrow_list(c, event, staff_ids, group):
              'PRIVATE2':'別邸 個室②', 'PRIVATE3':'別邸 個室③'}
     lines = [f'【明日の予約】{day}', f'{len(rows)}組・{sum(r[3] for r in rows)}名' if rows else 'ご予約はありません。']
     for visit, area, name, count, *payment in rows:
-        lines.append(f'{visit[11:16]}　{seats.get(area, area or "席未設定")}\n{name}様　{count}名\n決済：{booking_payment_label(*payment)}')
+        lines.append(f'{visit[11:16]}　{seats.get(area, area or "席未設定")}\n{name}様　{count}名')
+        label = booking_payment_label(*payment)
+        if label:
+            lines.append(label)
     line_reservations.notify(c, '\n'.join(lines), dest)
     return True
 
