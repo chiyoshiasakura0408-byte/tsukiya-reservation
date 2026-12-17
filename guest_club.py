@@ -107,7 +107,8 @@ def promotion(c,m):
 【{name}の特典】
 ＊本日から{days}日先までご予約いただけます。
 ＊同時に{limit}件までご予約いただけます（同じ日のお席は1件まで）。"""
-    if i>=EXEMPT_RANK:body+="\n＊同伴予約がすでに2組入っている日も、空席があればご予約いただけます。"
+    if name=="本指名会員":body+="\n＊優先同伴ご予約枠が適用されます。"
+    elif name=="太客会員":body+="\n＊最優先同伴ご予約枠が適用されます。"
     gl.queue(c,m['guest_uid'],gl.message(body,[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'ランクアップのお知らせ'),time.time()+86400)
 
 def actives(c,p):
