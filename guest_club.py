@@ -10,6 +10,7 @@ import guest_line as gl
 JST=timezone(timedelta(hours=9))
 UNIT=132000
 RANKS=[0,1,3,5,10]
+EXEMPT_RANK=3  # 本指名会員以上
 URL='https://tsukiya-reservation.onrender.com/guest'
 def now(): return datetime.now(JST).replace(tzinfo=None)
 def digest(x): return hashlib.sha256(x.encode()).hexdigest()
@@ -56,6 +57,12 @@ def schema(c):
     if 'approval' not in {r[1] for r in c.execute('PRAGMA table_info(gc_member)')}:
         with c:
             c.execute("ALTER TABLE gc_member ADD COLUMN approval TEXT NOT NULL DEFAULT 'approved'")
+    if 'quota_exempt' not in {r[1] for r in c.execute('PRAGMA table_info(gc_booking)')}:
+        with c:
+            c.execute('BEGIN IMMEDIATE')
+            if 'quota_exempt' not in {r[1] for r in c.execute('PRAGMA table_info(gc_booking)')}:
+                c.execute('ALTER TABLE gc_booking ADD COLUMN quota_exempt INTEGER NOT NULL DEFAULT 0')
+                c.execute("UPDATE gc_booking SET quota_exempt=1 WHERE result='' AND phone IN (SELECT phone FROM gc_member WHERE credit>=?)",(RANKS[EXEMPT_RANK]*UNIT,))
 def init(app):
     with closing(app.con()) as c:
         schema(c)
@@ -100,6 +107,7 @@ def promotion(c,m):
 【{name}の特典】
 ＊本日から{days}日先までご予約いただけます。
 ＊同時に{limit}件までご予約いただけます（同じ日のお席は1件まで）。"""
+    if i>=EXEMPT_RANK:body+="\n＊同伴予約がすでに2組入っている日も、空席があればご予約いただけます。"
     gl.queue(c,m['guest_uid'],gl.message(body,[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'ランクアップのお知らせ'),time.time()+86400)
 
 def actives(c,p):
@@ -130,15 +138,16 @@ def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
     return v
 TIMES=('18:00','20:30')
-def stock(app,c,day,n,clock='18:00',days=14):
+def stock(app,c,day,n,clock='18:00',days=14,exempt=False):
     check(clock in TIMES)
     rnd=1 if clock=='18:00' else 2
     today=now().date()
     if not today<day<=today+timedelta(days=days) or not app.staff_slot_allowed(day,clock):return None
     ds=day.isoformat()
-    used=get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
-      WHERE substr(r.visit_at,1,10)=? AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')""",ds)[0]
-    if (day-today).days>5 and used>=2:return None
+    if not exempt and (day-today).days>5:
+        used=get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
+          WHERE b.quota_exempt=0 AND substr(r.visit_at,1,10)=? AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')""",ds)[0]
+        if used>=2:return None
     course,price=app.bookable_course(day)
     candidates=[None,None]
     for room in ('COUNTER',*app.ROOMS):
@@ -277,6 +286,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
             c.execute('UPDATE reservations SET guest_name=?,updated_at=?,staff_seen_at=NULL WHERE id=?',(guest or m['nickname'],app.now_iso(),r['id']))
     elif a in ('stock','book','calendar'):
         days,limit=BENEFITS[gl.rank(m)]
+        exempt=gl.rank(m)>=EXEMPT_RANK
         current=actives(c,p)
         taken={v['visit_at'][:10] for v in current}
         check(not blocked(m) and len(current)<limit,'現在ご予約をお受けできません。予約確認をご覧ください。')
@@ -289,7 +299,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
                 slots={}
                 for clock in (() if day.isoformat() in taken else TIMES):
                     for n in range(2,9):
-                        v=stock(app,c,day,n,clock,days)
+                        v=stock(app,c,day,n,clock,days,exempt)
                         if v is None:break
                         if any(v['areas']):
                             slots.setdefault(clock,{})[n]=dict(v,areas=list(map(bool,v['areas'])))
@@ -298,7 +308,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
         n=party(x.get('party'))
         if a=='stock':
             start=now().date()
-            return {d.isoformat():None if d.isoformat() in taken else stock(app,c,d,n,days=days) for d in (start+timedelta(days=i) for i in range(days+1))}
+            return {d.isoformat():None if d.isoformat() in taken else stock(app,c,d,n,days=days,exempt=exempt) for d in (start+timedelta(days=i) for i in range(days+1))}
         check(x.get('agree') is True)
         ds=clean(x.get('day'),10)
         dt=date.fromisoformat(ds)
@@ -306,7 +316,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
         clock=x.get('clock','18:00')
         check(dt>now().date(),'同伴予約の受付はご来店前日の24時までです。')
         check(ds not in taken,'同じ日のご予約は1件までです。')
-        opt=stock(app,c,dt,n,clock,days)
+        opt=stock(app,c,dt,n,clock,days,exempt)
         seat=x.get('seat')
         check(opt and type(seat)==int and seat in (0,1) and opt['areas'][seat] and opt['price']*n==x.get('amount'),'空席または料金が変わりました。再度ご確認ください。')
         area=opt['areas'][seat]
@@ -319,7 +329,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
         course_name,amount,seating_area,counter_round,duration_minutes,guest_note,cancellation_policy_accepted_at,created_at,updated_at)
         VALUES('DIRECT','CONFIRMED',?,?,?,?,?,?,?,?,?,150,?,?,?,?)""",
         ('gc:'+str(uuid.uuid4()),guest or m['nickname'],p,ds+'T'+clock,n,opt['course'],opt['price']*n,area,None if seat else (1 if clock=='18:00' else 2),note,ts,ts,ts)).lastrowid
-        c.execute('INSERT INTO gc_booking(rid,phone,companion,dislike,allergy,created) VALUES(?,?,?,?,?,?)',(rid,p,guest,dislike,allergy,time.time()))
+        c.execute('INSERT INTO gc_booking(rid,phone,companion,dislike,allergy,created,quota_exempt) VALUES(?,?,?,?,?,?,?)',(rid,p,guest,dislike,allergy,time.time(),exempt))
         place='別邸（喫煙可）' if seat else '本店（禁煙）'
         addr='大阪市北区西天満'+('3-8-7' if seat else '3-10-4')
         if not via_line:enqueue(c,active(c,p,rid),ds+'T'+clock+'-book',f'ご予約を承りました。\n{ds} {clock} {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T'+clock))
