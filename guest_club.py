@@ -18,20 +18,24 @@ GUIDE="""【ご予約】
 
 【ランクアップ】
 ご来店実績とご利用金額に応じてランクが上がります。1回のご来店でも複数回分として反映される場合があります。次のランクまでの目安は「会員情報」でご確認ください。
+＊あなたは今、「細客」ランクです。
 
 【キャンセルと降格】
-キャンセル1回につき1段階下がります。無断キャンセルの場合は最下位となります。
+キャンセル1回につき1段階下がります。
 ご来店日の3日前から、キャンセル料を100％申し受けます。
 
 【ご利用停止】
-無断キャンセル1回、またはご来店日の3日前から当日までの直前キャンセルが累計2回に達すると、ご利用を停止します。"""
-WELCOME="まいどおおきに。西天満つきやの同伴予約をご利用いただけるようになりました。"
+無断キャンセル1回、またはご来店日の3日前から当日までの直前キャンセルが累計2回に達すると、「痛客」としてご利用を停止（出禁）します。"""
+WELCOME="まいどおおきに。\n西天満つきやの同伴予約をご利用いただけるようになりました。"
+
+def member_guide(m):
+    return GUIDE.replace('「細客」', '「'+gl.RANK[gl.rank(m)]+'」')
 
 def welcome_line(c,p):
-    row=get(c,"""SELECT m.guest_uid FROM gc_member m JOIN gc_welcome w ON m.phone=w.phone
+    row=get(c,"""SELECT m.guest_uid,m.credit FROM gc_member m JOIN gc_welcome w ON m.phone=w.phone
                 WHERE m.phone=? AND m.approval='approved' AND w.queued=0 AND m.guest_uid IS NOT NULL""",p)
     if not row:return
-    msg=gl.message(WELCOME+'\n\n'+GUIDE,[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'ご利用開始のご案内')
+    msg=gl.message(WELCOME+'\n\n'+member_guide(row),[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'ご利用開始のご案内')
     gl.queue(c,row[0],msg,time.time()+86400)
     c.execute('UPDATE gc_welcome SET queued=1 WHERE phone=?',(p,))
 
@@ -100,7 +104,7 @@ def info(c,p):
            companionNamed=bool(r['companion']) and r['guest_name']==r['companion'],dislike=r['dislike'],allergy=r['allergy'],
            duration=r['duration_minutes'],created=r['booked']*1000)
     intro=bool(get(c,'SELECT 1 FROM gc_welcome WHERE phone=? AND seen=0',p))
-    return dict(guide=GUIDE,welcome=WELCOME if intro else '',member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
+    return dict(guide=member_guide(m),welcome=WELCOME if intro else '',member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
          state=dict(book=b,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
 def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
