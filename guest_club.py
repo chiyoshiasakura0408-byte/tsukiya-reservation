@@ -134,11 +134,11 @@ def stock(app,c,day,n,clock='18:00',days=14):
     check(clock in TIMES)
     rnd=1 if clock=='18:00' else 2
     today=now().date()
-    if not today<=day<=today+timedelta(days=days) or not app.staff_slot_allowed(day,clock):return None
+    if not today<day<=today+timedelta(days=days) or not app.staff_slot_allowed(day,clock):return None
     ds=day.isoformat()
     used=get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
       WHERE substr(r.visit_at,1,10)=? AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')""",ds)[0]
-    if used>=2:return None
+    if (day-today).days>5 and used>=2:return None
     course,price=app.bookable_course(day)
     candidates=[None,None]
     for room in ('COUNTER',*app.ROOMS):
@@ -304,6 +304,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
         dt=date.fromisoformat(ds)
         check(ds==dt.isoformat())
         clock=x.get('clock','18:00')
+        check(dt>now().date(),'同伴予約の受付はご来店前日の24時までです。')
         check(ds not in taken,'同じ日のご予約は1件までです。')
         opt=stock(app,c,dt,n,clock,days)
         seat=x.get('seat')

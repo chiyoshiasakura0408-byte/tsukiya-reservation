@@ -209,7 +209,7 @@ function flow(){
    let open=Object.keys(inventory[iso(x)]||{}).length
    cells+=btn(x-month+1,'d='+x+';seat=-1;clock=String();party=0;render()',x===d?'pick':'',!open)
   }
-  return h+'<h2>ご希望日をお選びください</h2><p>'+greeting()+s.days+'日先までの空席をご案内します。<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','month=first(month-1);render()','',month<=first(start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','month=nextMonth(month);render()','',month>=first(end))+'</div><div class="days">'+cells+'</div>'+go('店舗を選ぶ','move(1)',!d)
+  return h+'<h2>ご希望日をお選びください</h2><p>'+greeting()+s.days+'日先までの空席をご案内します。<br>ご予約はご来店前日の24時まで承ります。<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','month=first(month-1);render()','',month<=first(start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','month=nextMonth(month);render()','',month>=first(end))+'</div><div class="days">'+cells+'</div>'+go('店舗を選ぶ','move(1)',!d)
  }
  h+='<p class="trail">'+[date(d),step>1?seats[seat]:'',step>2?clock:'',step>3?party+'名様':''].filter(Boolean).join('　')+'</p>'
  if(step===1)return h+'<h2>店舗をお選びください</h2>'+seats.map((v,i)=>btn(v+'　'+smoking[i],'seat='+i+';party=0;clock=String();render()',seat===i?'wide pick':'wide',!Object.values(times()).some(t=>hasSeat(t,i)))).join('')+(seat>=0?notice():'')+go('時間を選ぶ','move(2)',seat<0)+back()
