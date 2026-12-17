@@ -77,9 +77,12 @@ def info(c,p):
 def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
     return v
-def stock(app,c,day,n):
+TIMES=('18:00','20:30')
+def stock(app,c,day,n,clock='18:00'):
+    check(clock in TIMES)
+    rnd=1 if clock=='18:00' else 2
     today=now().date()
-    if not today<=day<=today+timedelta(days=14) or not app.staff_slot_allowed(day,'18:00'):return None
+    if not today<=day<=today+timedelta(days=14) or not app.staff_slot_allowed(day,clock):return None
     ds=day.isoformat()
     used=get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
       WHERE substr(r.visit_at,1,10)=? AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')""",ds)[0]
@@ -89,8 +92,8 @@ def stock(app,c,day,n):
     for room in ('COUNTER',*app.ROOMS):
         idx=int(room!='COUNTER')
         if candidates[idx] or not app.web_party_allowed(day,room,n):continue
-        if idx and get(c,"SELECT 1 FROM seat_blocks WHERE visit_date=? AND seating_area=? AND time_text='18:00'",ds,room):continue
-        if app.availability_check(c,room,ds+'T18:00',n,None if idx else 1,150)[0]:candidates[idx]=room
+        if idx and get(c,"SELECT 1 FROM seat_blocks WHERE visit_date=? AND seating_area=? AND time_text=?",ds,room,clock):continue
+        if app.availability_check(c,room,ds+'T'+clock,n,None if idx else rnd,150)[0]:candidates[idx]=room
     return dict(areas=candidates,price=price,course=course)
 def enqueue(c,r,tag,text,end):
     uid=get(c,'SELECT guest_uid FROM gc_member WHERE phone=?',r['owner'])[0]
@@ -208,9 +211,23 @@ def operate(app,c,p,x,a,admin,via_line=False):
             guest=clean(x.get('name',''),48,False)
             c.execute('UPDATE gc_booking SET companion=? WHERE rid=?',(guest,r['id']))
             c.execute('UPDATE reservations SET guest_name=?,updated_at=?,staff_seen_at=NULL WHERE id=?',(guest or m['nickname'],app.now_iso(),r['id']))
-    elif a in ('stock','book'):
+    elif a in ('stock','book','calendar'):
         check(not blocked(m) and not r,'現在ご予約をお受けできません。予約確認をご覧ください。')
         app.booking_blocks.ensure_allowed(c,p)
+        if a=='calendar':
+            start=now().date()
+            out={}
+            for i in range(15):
+                day=start+timedelta(days=i)
+                slots={}
+                for clock in TIMES:
+                    for n in range(2,9):
+                        v=stock(app,c,day,n,clock)
+                        if v is None:break
+                        if any(v['areas']):
+                            slots.setdefault(clock,{})[n]=dict(v,areas=list(map(bool,v['areas'])))
+                out[day.isoformat()]=slots
+            return out
         n=party(x.get('party'))
         if a=='stock':
             start=now().date()
@@ -219,7 +236,8 @@ def operate(app,c,p,x,a,admin,via_line=False):
         ds=clean(x.get('day'),10)
         dt=date.fromisoformat(ds)
         check(ds==dt.isoformat())
-        opt=stock(app,c,dt,n)
+        clock=x.get('clock','18:00')
+        opt=stock(app,c,dt,n,clock)
         seat=x.get('seat')
         check(opt and type(seat)==int and seat in (0,1) and opt['areas'][seat] and opt['price']*n==x.get('amount'),'空席または料金が変わりました。再度ご確認ください。')
         area=opt['areas'][seat]
@@ -231,11 +249,11 @@ def operate(app,c,p,x,a,admin,via_line=False):
         rid=c.execute("""INSERT INTO reservations(source,status,public_request_id,guest_name,phone,visit_at,party_size,
         course_name,amount,seating_area,counter_round,duration_minutes,guest_note,cancellation_policy_accepted_at,created_at,updated_at)
         VALUES('DIRECT','CONFIRMED',?,?,?,?,?,?,?,?,?,150,?,?,?,?)""",
-        ('gc:'+str(uuid.uuid4()),guest or m['nickname'],p,ds+'T18:00',n,opt['course'],opt['price']*n,area,None if seat else 1,note,ts,ts,ts)).lastrowid
+        ('gc:'+str(uuid.uuid4()),guest or m['nickname'],p,ds+'T'+clock,n,opt['course'],opt['price']*n,area,None if seat else (1 if clock=='18:00' else 2),note,ts,ts,ts)).lastrowid
         c.execute('INSERT INTO gc_booking(rid,phone,companion,dislike,allergy,created) VALUES(?,?,?,?,?,?)',(rid,p,guest,dislike,allergy,time.time()))
         place='別邸（喫煙可）' if seat else '本店（禁煙）'
         addr='大阪市北区西天満'+('3-8-7' if seat else '3-10-4')
-        if not via_line:enqueue(c,active(c,p),ds+'T18:00-book',f'ご予約を承りました。\n{ds} 18:00 {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T18:00'))
+        if not via_line:enqueue(c,active(c,p),ds+'T'+clock+'-book',f'ご予約を承りました。\n{ds} {clock} {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T'+clock))
     else:raise ValueError('操作を確認してください。')
     return info(c,p)
 

@@ -282,46 +282,15 @@ def handle(app,c,u,e,jobs):
     if step=='name' and (cmd=='skip' or text and not cmd):
         gc.operate(app,c,p,dict(s['ref'],name='' if cmd else text),'name',False)
         return show('予約名を変更しました。\n')
-    if cmd=='new':
-        if gc.blocked(m):return send('現在、同伴予約のご利用を停止しております。',MENU)
-        if state()['book']:return show('すでにご予約があります。\n')
-        app.booking_blocks.ensure_allowed(c,p)
-        cells=[]
-        today=gc.now().date()
-        for i in range(15):
-            day=today+timedelta(days=i)
-            free=any(v and any(v['areas']) for v in (gc.stock(app,c,day,n) for n in range(2,9)))
-            cells.append((f"{day.month}/{day.day}\n"+'月火水木金土日'[day.weekday()], 'date:'+day.isoformat() if free else None))
-        save(c,u,dict(step='date'))
-        return panel('空席カレンダー',RANK[rank(m)]+'様、まいどおおきに。\n18:00 開始　｜　14日先まで\n'+
-                     ('明るい日付からご希望の日をお選びください。' if any(k for _,k in cells) else '現在ご案内できる日程はありません。'),*grid(cells,5))
-    if re.fullmatch(r'date:\d{4}-\d{2}-\d{2}',cmd):
-        day=date.fromisoformat(cmd[5:])
-        app.booking_blocks.ensure_allowed(c,p)
-        choices=available(app,c,day)
-        if not choices:return send('空席が変わりました。',[('日付を選び直す','new')])
-        save(c,u,dict(step='party',day=day.isoformat()))
-        cells=[(str(n)+'名',f'party:{day}:{n}' if n in choices else None) for n in range(2,9)]
-        return panel('ご利用人数',day_label(day)+'　18:00\nご本人を含む人数をお選びください。',*grid(cells,4),option('日付を選び直す','new'))
-    if step=='party' and s.get('day') and cmd.startswith('party:'+s['day']+':') and re.fullmatch('[2-8]',cmd.split(':')[-1]):
-        day=date.fromisoformat(s['day'])
-        n=int(cmd[-1])
-        stock=gc.stock(app,c,day,n)
-        if not stock or not any(stock['areas']):return send('空席が変わりました。',[('日付を選び直す','new')])
-        nonce=secrets.token_hex(5)
-        save(c,u,dict(step='venue',nonce=nonce,draft=dict(day=str(day),party=n,amount=n*stock['price'])))
-        buttons=[option(place(i)[0].replace('西天満つきや ',''),f'venue:{nonce}:{i}',True) for i,r in enumerate(stock['areas']) if r]
-        return panel('店舗のご選択',day_label(day)+f'　18:00　{n}名様\n'+stock['course']+f"\n合計 {n*stock['price']:,}円（税込）・当日精算",*buttons,option('人数を変更','date:'+str(day)))
-    if step=='venue' and s.get('nonce') and cmd in ['venue:'+s.get('nonce','')+':'+str(i) for i in (0,1)]:
-        x=dict(s['draft'],seat=int(cmd[-1]))
-        return ask(place(x['seat'])[0]+'\n'+NOTICE+'\n\n同伴の方のお名前をトークにご入力ください。そのお名前でご予約を承ります。','guest',draft=x)
+    if cmd=='new' or cmd.startswith(('date:','party:','venue:')):
+        return message(RANK[rank(m)]+'様、まいどおおきに。\n14日先までの空席をご確認いただけます。',[uri('空席カレンダーを開く',gc.URL+'#new')],'ご予約')
     if step in ('guest','dislike','allergy') and ((s.get('nonce') and cmd=='omit:'+s['nonce']) or text and not cmd):
         x=s['draft']
         x['name' if step=='guest' else step]='' if cmd else gc.clean(text,dict(guest=48,dislike=120,allergy=160)[step])
         if step=='guest':return ask('苦手な食材があれば、対象の方と食材をご入力ください。','dislike',draft=x)
         if step=='dislike':return ask('食物アレルギーはございますか？ 対象の方と食材をご入力ください。対応の可否は店舗へご確認ください。','allergy',draft=x)
         nonce=secrets.token_hex(8)
-        b=dict(x,clock='18:00',course=app.bookable_course(date.fromisoformat(x['day']))[0],reservedFor=x['name'] or m['nickname'])
+        b=dict(x,clock=x.get('clock','18:00'),course=app.bookable_course(date.fromisoformat(x['day']))[0],reservedFor=x['name'] or m['nickname'])
         save(c,u,dict(step='confirm',draft=x,nonce=nonce))
         return panel('ご予約内容の確認（未確定）',details(b)+'\n\n'+POLICY,option('同意して予約確定','book:'+nonce,True),option('選び直す','new'))
     if step=='confirm' and cmd=='book:'+s['nonce']:
@@ -398,14 +367,14 @@ def ensure_guest_menu(c):
     _menu_next=time.time()+300
     try:
         from pathlib import Path
-        key='guest-menu-v1'
+        key='guest-menu-web-v2'
         if gc.get(c,'SELECT 1 FROM gline_settings WHERE k=?',key):
             _menu_next=float('inf')
             return
         if identity().get('basicId')!='@842vtfkc':return
         image=(Path(__file__).parent/'public/images/guest-menu.jpg').read_bytes()
-        name='tsukiya-guest-'+hashlib.sha256(image).hexdigest()[:12]
-        areas=[dict(bounds=dict(x=x,y=y,width=w,height=h),action=post(label,cmd))
+        name='tsukiya-guest-web2-'+hashlib.sha256(image).hexdigest()[:12]
+        areas=[dict(bounds=dict(x=x,y=y,width=w,height=h),action=uri(label,gc.URL+'#'+cmd))
                for x,y,w,h,label,cmd in [(0,124,768,544,'ご予約','new'),(768,124,768,544,'予約確認','check'),(0,668,1536,356,'会員情報・ご紹介','profile')]]
         spec=dict(size=dict(width=1536,height=1024),selected=True,name=name,chatBarText='ご案内メニュー',areas=areas)
         api('richmenu/validate',spec)
