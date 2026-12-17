@@ -217,7 +217,7 @@ def handle(app,c,u,e,jobs):
         save(c,u,{})
         return dict(type='text',text="""西天満つきや｜同伴予約専用窓口
 
-あんただれ？
+まいどおおきに。
 
 当サービスはホステス様限定の招待・承認制となっております。
 
