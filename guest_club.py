@@ -365,6 +365,17 @@ def operate(app,c,p,x,a,admin,via_line=False):
     else:raise ValueError('操作を確認してください。')
     return info(c,p,x.get('rid'))
 
+def bind_qr(c,p,x):
+    if not x.get('invite'):return
+    code=clean(x['invite'],64)
+    qr=lookup(c,'guest-qr',code)
+    if not qr:return
+    m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
+    if m and (blocked(m) or m['approval']!='pending'):
+        c.execute('DELETE FROM gc_token WHERE id=?',(qr['id'],))
+        return
+    c.execute("UPDATE gc_token SET kind='staff-invite',value=?,tries=1,expires=? WHERE id=? AND kind='guest-qr'",(p,time.time()+600,qr['id']))
+
 def apply_invite(c,p,x,result):
     # Called only after SMS verification or registration in a verified web session.
     if not x.get('invite'):return result
@@ -489,6 +500,7 @@ def handle(h,app):
                 c.execute("DELETE FROM gc_token WHERE (kind='sms' AND substr(value,1,11)=?) OR (kind='session' AND value=?)",(p,p))
                 key=token(c,'session',p,2592000)
                 headers['Set-Cookie']='__Host-tsguest='+key+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000'
+                bind_qr(c,p,x)
                 result=apply_invite(c,p,x,info(c,p))
             elif admin:result=staff_action(c,app,x,a[6:])
             else:
@@ -506,7 +518,7 @@ def handle(h,app):
                     if a=='register':
                         result=apply_invite(c,session['value'],x,result)
                         check('member' in result,'招待期限をご確認ください。')
-                        c.execute("INSERT INTO gc_origin(phone,source) VALUES(?,'店舗SMS招待')",(session['value'],))
+                        c.execute("INSERT INTO gc_origin(phone,source) VALUES(?,?)",(session['value'],'店舗QR招待' if invite['tries'] else '店舗SMS招待'))
             c.commit()
         return reply(result)
     except (ValueError,TypeError,KeyError) as ex:return reply({'error':str(ex) if type(ex)==ValueError and str(ex).isascii()==False else '入力内容・予約状況をご確認ください。'},400)

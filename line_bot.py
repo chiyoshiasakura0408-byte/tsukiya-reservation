@@ -27,6 +27,57 @@ def booking_payment_label(status, source, method, paid_by, paid_at, invoice):
     return ''
 
 
+def guest_qr_image(db, url, expires):
+    from pathlib import Path
+    from PIL import Image, ImageDraw
+    from reportlab.graphics.barcode.qrencoder import QRCode, QRErrorCorrectLevel
+    import line_delivery, uuid, guest_club
+    qr=QRCode(None,QRErrorCorrectLevel.M)
+    qr.addData(url)
+    qr.make()
+    size=qr.getModuleCount()
+    folder=Path(db).parent/'line-images'
+    folder.mkdir(exist_ok=True)
+    key=uuid.uuid4().hex
+    def render(scale,kind):
+        side=(size+8)*scale
+        img=Image.new('RGB',(side,side),'white')
+        draw=ImageDraw.Draw(img)
+        for y in range(size):
+            for x in range(size):
+                if qr.isDark(y,x):
+                    draw.rectangle(((x+4)*scale,(y+4)*scale,(x+5)*scale-1,(y+5)*scale-1),fill='black')
+        name=key+'-'+kind+'.jpg'
+        img.save(folder/name,quality=98,subsampling=0)
+        sig=line_delivery.image_signature(name,expires)
+        return guest_club.URL.rsplit('/',1)[0]+f'/line-image/{name}?expires={expires}&sig={sig}'
+    return dict(type='image',originalContentUrl=render(16,'original'),previewImageUrl=render(8,'preview'))
+
+def guest_qr_request(c, e, staff_ids, group, jobs):
+    msg=e.get('message',{})
+    if e['type']!='message' or msg.get('type')!='text' or msg.get('text','').strip()!='同伴予約招待':return False
+    src=e.get('source',{})
+    if not ((group and src.get('type')=='group' and src.get('groupId')==group) or
+            (src.get('type')=='user' and src.get('userId') in staff_ids)):return True
+    if not e.get('replyToken'):return True
+    import guest_club,time
+    expires=int(time.time())+600
+    code=guest_club.token(c,'guest-qr','unused',600)
+    jobs.append((e['replyToken'],guest_club.URL+'#invite='+code,expires))
+    return True
+
+def guest_qr_reply(db, reply, url, expires):
+    import line_delivery,logging
+    try:
+        image=guest_qr_image(db,url,expires)
+        clock=datetime.fromtimestamp(expires,line_reservations.JST).strftime('%H:%M')
+        messages=[dict(type='text',text=f'同伴予約｜店頭招待　{clock}まで有効（1名限定）\nご本人にのみお見せください。転送はお控えください。最初にSMS認証した番号で、店舗審査なしで登録できます。'),image]
+    except Exception:
+        logging.error('Could not render guest invitation QR')
+        messages=[dict(type='text',text='招待QRを作成できませんでした。管理画面のSMS招待をご利用ください。')]
+    try:line_delivery.api('message/reply',dict(replyToken=reply,messages=messages))
+    except Exception:logging.error('Guest QR reply failed')
+
 def tomorrow_list(c, event, staff_ids, group):
     msg = event.get('message', {})
     if (event.get('type') != 'message' or msg.get('type') != 'text'
@@ -138,6 +189,9 @@ def receive(db, raw, signature):
             # Existing booking, inventory and shift workflows always take priority.
             lookups = {e['webhookEventId'] for e in new_events
                        if tomorrow_list(c, e, staff_ids, __import__('line_delivery').TARGET)}
+            qr_jobs=[]
+            lookups.update(e['webhookEventId'] for e in new_events
+                           if guest_qr_request(c,e,staff_ids,__import__('line_delivery').TARGET,qr_jobs))
             claimed |= lookups
             import vip_liff
             vip_events = {e["webhookEventId"] for e in new_events if e["webhookEventId"] not in lookups and vip_liff.owner_reply(c,e)}
@@ -174,6 +228,7 @@ def receive(db, raw, signature):
             c.execute('INSERT OR REPLACE INTO line_connection_state VALUES (?,?)', ('last_verified_at', now))
     finally:
         c.close()
+    for job in qr_jobs:threading.Thread(target=guest_qr_reply,args=(db,*job),daemon=True).start()
     import guest_service
     if staff_questions:
         threading.Thread(target=staff_faq.respond,
