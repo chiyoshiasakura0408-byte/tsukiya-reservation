@@ -53,11 +53,16 @@ def post(label,cmd):
     return dict(type='postback',label=label,data='gc:'+cmd,displayText=label)
 def uri(label,url):return dict(type='uri',label=label,uri=url)
 def share(label,body):return uri(label,'https://line.me/R/share?text='+urllib.parse.quote(body,safe=''))
-def message(text,choices=()):
-    obj=dict(type='text',text=text[:4900])
-    if choices and choices != MENU and choices != (HOME,) and choices != [HOME]:
-        obj['quickReply']=dict(items=[dict(type='action',action=post(*x) if isinstance(x,tuple) else x) for x in choices[:13]])
-    return obj
+def message(text,choices=(),title='ご案内'):
+    buttons=[]
+    if choices!=MENU:
+        for item in choices:
+            if item==HOME:continue
+            action=post(*item) if isinstance(item,tuple) else item
+            buttons.append(dict(type='button',height='sm',style='primary',action=action,
+                                color='#663E36' if action.get('data','').startswith('gc:drop:') else '#302E29' if buttons else '#665435'))
+    return panel(title,text[:4900],*buttons)
+
 def place(seat):
     return ('西天満つきや 別邸（喫煙可）','大阪市北区西天満3-8-7') if seat else ('西天満つきや 本店（禁煙）','大阪市北区西天満3-10-4')
 def location_buttons(seat):
@@ -126,9 +131,9 @@ def calendar(h,path):
     h.end_headers()
     h.wfile.write(data)
 def confirmation(b,prefix=''):
-    if not b:return message('現在のご予約はありません。',MENU)
-    buttons=[('同伴者名を変更','rename'),('キャンセル手続き','cancel'),share('同伴者へ共有',details(b,True)),*location_buttons(b['seat']),uri('公式HP',SITE),calendar_link(b),HOME]
-    return message(prefix+details(b),buttons)
+    if not b:return message('現在のご予約はありません。',[('空席を見る','new')],'予約確認')
+    buttons=[share('同伴者へ共有',details(b,True)),*location_buttons(b['seat']),calendar_link(b),uri('公式HP',SITE),('同伴者名を変更','rename'),('キャンセル手続き','cancel')]
+    return message(prefix+details(b),buttons,'予約確認')
 def save(c,user,state):
     c.execute('INSERT OR REPLACE INTO gline_state VALUES(?,?,?)',(user,json.dumps(state,ensure_ascii=False),time.time()+900))
 def read(c,user):
@@ -136,6 +141,39 @@ def read(c,user):
     return json.loads(row[0]) if row else {}
 def otp_digest(app,uid,p,pin,salt):
     return hmac.new(app.TWILIO_AUTH_TOKEN.encode(),('line'+uid+p+salt+pin).encode(),hashlib.sha256).hexdigest()
+def caption(value,size='sm',color='#D8D2C6',**kw):
+    return dict(type='text',text=value,wrap=True,size=size,color=color,**kw)
+
+def panel(title,body,*items):
+    parts=[caption('西天満つきや   /   同伴予約','xs','#C9B58E'),
+           caption(title,'xl','#F5F0E4',weight='bold'),
+           dict(type='separator',color='#524B40'),caption(body),*items]
+    return dict(type='flex',altText='西天満つきや｜同伴予約　'+title,
+                contents=dict(type='bubble',size='mega',body=dict(type='box',layout='vertical',
+                backgroundColor='#0B0B09',paddingAll='16px',spacing='md',contents=parts)))
+
+def option(label,cmd,primary=False):
+    return dict(type='button',style='primary',height='sm',color='#665435' if primary else '#302E29',action=post(label,cmd))
+
+def grid(cells,width):
+    rows=[]
+    for i in range(0,len(cells),width):
+        row=[]
+        for label,key in cells[i:i+width]:
+            cell=dict(type='box',layout='vertical',flex=1,justifyContent='center',height='54px',
+                      cornerRadius='6px',backgroundColor='#39342B' if key else '#191916',
+                      contents=[caption(label,'sm','#FFF9EB' if key else '#918D85',align='center')])
+            if key:cell['action']=post(label.replace('\n',' '),key)
+            row.append(cell)
+        rows.append(dict(type='box',layout='horizontal',spacing='xs',contents=row))
+    return rows
+
+def available(app,c,day):
+    return {n:v for n in range(2,9) if (v:=gc.stock(app,c,day,n)) and any(v['areas'])}
+
+def day_label(day):
+    return f"{day.month}/{day.day}（{'月火水木金土日'[day.weekday()]}）"
+
 def handle(app,c,u,e,jobs):
     s=read(c,u)
     step=s.get('step','')
@@ -147,8 +185,19 @@ def handle(app,c,u,e,jobs):
     if e.get('type')=='follow':cmd='home'
     def send(body,buttons=(HOME,),stage='',**kw):
         save(c,u,dict(step=stage,**kw))
-        return message(body,buttons)
-    def ask(body,stage,**kw):return send(body,[SKIP,HOME],stage,**kw)
+        title={'phone':'携帯電話番号','code':'SMS認証','shop':'在籍店舗','nickname':'源氏名',
+               'referrer':'ご紹介者','agree':'ご登録内容の確認','name':'ご予約名の変更',
+               'edit':'会員情報の変更','drop':'キャンセルの確認'}.get(stage)
+        if not title:
+            title={'profile':'会員情報・ご紹介','invite':'お知り合いにご紹介','accept':'VIPのご案内',
+                   'home':'ご案内メニュー'}.get(cmd,'ご案内')
+        return message(body,buttons,title)
+    def ask(body,stage,**kw):
+        if stage=='referrer':return send(body,[SKIP,HOME],stage,**kw)
+        nonce=secrets.token_hex(5)
+        save(c,u,dict(step=stage,nonce=nonce,**kw))
+        return panel(dict(guest='ご予約名',dislike='苦手な食材',allergy='食物アレルギー')[stage],body,
+                     option('源氏名で進む' if stage=='guest' else 'なし','omit:'+nonce,True),option('日付から選び直す','new'))
     def state():return gc.info(c,p)['state']
     def show(prefix=''):
         save(c,u,{})
@@ -188,7 +237,7 @@ def handle(app,c,u,e,jobs):
             mobile=s['phone']
             if gc.get(c,'SELECT 1 FROM gc_member WHERE phone=?',mobile):
                 attach(c,u,mobile)
-                return send('ご登録済みの会員情報を引き継ぎました。',MENU)
+                return send('ご登録済みの会員情報を引き継ぎました。',[('空席を見る','new'),('会員情報','profile')])
             return send('初回会員登録です。在籍店舗を入力してください。',[HOME],'shop',phone=mobile)
         if step in ('shop','nickname','referrer') and (text and not cmd or cmd=='skip' and step=='referrer'):
             s[step]='' if cmd=='skip' else gc.clean(text,24 if step=='nickname' else 40)
@@ -236,31 +285,45 @@ def handle(app,c,u,e,jobs):
     if cmd=='new':
         if gc.blocked(m):return send('現在、同伴予約のご利用を停止しております。',MENU)
         if state()['book']:return show('すでにご予約があります。\n')
-        return send('ご利用人数をお選びください。',[(str(n)+'名','p:'+str(n)) for n in range(2,9)]+[HOME],'party')
-    if re.fullmatch('p:[2-8]',cmd) or cmd=='next' and step=='date':
-        n=int(cmd[-1]) if cmd!='next' else s['n']
-        days=gc.operate(app,c,p,dict(party=n),'stock',False)
-        valid=[k for k,v in days.items() if v and any(v['areas'])]
-        offset=10 if cmd=='next' else 0
-        opts=[(k[5:].replace('-','/')+' '+ '月火水木金土日'[date.fromisoformat(k).weekday()],'d:'+k) for k in valid[offset:offset+10]]
-        more=[('次の日程','next')] if not offset and len(valid)>10 else []
-        return send(f'{n}名様　18:00\n'+('ご希望の日をお選びください（14日先まで）。' if opts else 'ご案内できる空席がありません。'),opts+more+[('人数を変更','new'),HOME],'date',n=n)
-    if step=='date' and cmd.startswith('d:'):
-        day=cmd[2:]
-        stock=gc.stock(app,c,date.fromisoformat(day),s['n'])
-        gc.check(stock and any(stock['areas']),'空席が変わりました。')
-        opts=[(place(i)[0].replace('西天満つきや ',''),'v:'+str(i)) for i,r in enumerate(stock['areas']) if r]
-        return send(day+' 18:00\nご希望の店舗をお選びください。',opts+[HOME],'venue',draft=dict(day=day,party=s['n'],amount=s['n']*stock['price']))
-    if step=='venue' and cmd in ('v:0','v:1'):
-        return ask(NOTICE+'\n同伴の方のお名前を入力してください（任意）。入力時はそのお名前で承り、共有案内にも記載します。省略時は源氏名で承ります。','guest',draft=dict(s['draft'],seat=int(cmd[-1])))
-    if step in ('guest','dislike','allergy') and (cmd=='skip' or text and not cmd):
+        app.booking_blocks.ensure_allowed(c,p)
+        cells=[]
+        today=gc.now().date()
+        for i in range(15):
+            day=today+timedelta(days=i)
+            free=any(v and any(v['areas']) for v in (gc.stock(app,c,day,n) for n in range(2,9)))
+            cells.append((f"{day.month}/{day.day}\n"+'月火水木金土日'[day.weekday()], 'date:'+day.isoformat() if free else None))
+        save(c,u,dict(step='date'))
+        return panel('空席カレンダー',RANK[rank(m)]+'様、まいどおおきに。\n18:00 開始　｜　14日先まで\n'+
+                     ('明るい日付からご希望の日をお選びください。' if any(k for _,k in cells) else '現在ご案内できる日程はありません。'),*grid(cells,5))
+    if re.fullmatch(r'date:\d{4}-\d{2}-\d{2}',cmd):
+        day=date.fromisoformat(cmd[5:])
+        app.booking_blocks.ensure_allowed(c,p)
+        choices=available(app,c,day)
+        if not choices:return send('空席が変わりました。',[('日付を選び直す','new')])
+        save(c,u,dict(step='party',day=day.isoformat()))
+        cells=[(str(n)+'名',f'party:{day}:{n}' if n in choices else None) for n in range(2,9)]
+        return panel('ご利用人数',day_label(day)+'　18:00\nご本人を含む人数をお選びください。',*grid(cells,4),option('日付を選び直す','new'))
+    if step=='party' and s.get('day') and cmd.startswith('party:'+s['day']+':') and re.fullmatch('[2-8]',cmd.split(':')[-1]):
+        day=date.fromisoformat(s['day'])
+        n=int(cmd[-1])
+        stock=gc.stock(app,c,day,n)
+        if not stock or not any(stock['areas']):return send('空席が変わりました。',[('日付を選び直す','new')])
+        nonce=secrets.token_hex(5)
+        save(c,u,dict(step='venue',nonce=nonce,draft=dict(day=str(day),party=n,amount=n*stock['price'])))
+        buttons=[option(place(i)[0].replace('西天満つきや ',''),f'venue:{nonce}:{i}',True) for i,r in enumerate(stock['areas']) if r]
+        return panel('店舗のご選択',day_label(day)+f'　18:00　{n}名様\n'+stock['course']+f"\n合計 {n*stock['price']:,}円（税込）・当日精算",*buttons,option('人数を変更','date:'+str(day)))
+    if step=='venue' and s.get('nonce') and cmd in ['venue:'+s.get('nonce','')+':'+str(i) for i in (0,1)]:
+        x=dict(s['draft'],seat=int(cmd[-1]))
+        return ask(place(x['seat'])[0]+'\n'+NOTICE+'\n\n同伴の方のお名前をトークにご入力ください。そのお名前でご予約を承ります。','guest',draft=x)
+    if step in ('guest','dislike','allergy') and ((s.get('nonce') and cmd=='omit:'+s['nonce']) or text and not cmd):
         x=s['draft']
-        x['name' if step=='guest' else step]='' if cmd=='skip' else gc.clean(text,dict(guest=48,dislike=120,allergy=160)[step])
+        x['name' if step=='guest' else step]='' if cmd else gc.clean(text,dict(guest=48,dislike=120,allergy=160)[step])
         if step=='guest':return ask('苦手な食材があれば、対象の方と食材をご入力ください。','dislike',draft=x)
         if step=='dislike':return ask('食物アレルギーはございますか？ 対象の方と食材をご入力ください。対応の可否は店舗へご確認ください。','allergy',draft=x)
         nonce=secrets.token_hex(8)
         b=dict(x,clock='18:00',course=app.bookable_course(date.fromisoformat(x['day']))[0],reservedFor=x['name'] or m['nickname'])
-        return send('ご予約内容の確認（未確定）\n'+details(b)+'\n\n'+POLICY,[('同意して予約確定','book:'+nonce),('選び直す','new'),HOME],'confirm',draft=x,nonce=nonce)
+        save(c,u,dict(step='confirm',draft=x,nonce=nonce))
+        return panel('ご予約内容の確認（未確定）',details(b)+'\n\n'+POLICY,option('同意して予約確定','book:'+nonce,True),option('選び直す','new'))
     if step=='confirm' and cmd=='book:'+s['nonce']:
         result=gc.operate(app,c,p,dict(s['draft'],agree=True),'book',False,via_line=True)
         return show('ご予約を承りました。\n')
@@ -277,7 +340,8 @@ def respond(app,u,reply,msg,jobs):
         try:api('message/reply',dict(replyToken=reply,messages=[msg]))
         except urllib.error.HTTPError as exc:
             if exc.code!=400 or msg.get('type')!='flex':raise
-            msg=message('初回の本人確認は「登録」、ご紹介は「紹介する」と入力してください。')
+            logging.warning('guest LINE card rejected')
+            msg=dict(type='text',text='下の「ご案内メニュー」からもう一度お選びください。初回の本人確認は「登録」と入力してください。')
             api('message/reply',dict(replyToken=reply,messages=[msg]))
     except Exception as exc:logging.warning('guest LINE reply: %s',type(exc).__name__)
 
