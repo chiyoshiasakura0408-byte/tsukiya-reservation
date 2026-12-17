@@ -42,6 +42,8 @@ def welcome_line(c,p):
 
 def schema(c):
     c.executescript("""
+    CREATE TABLE IF NOT EXISTS gc_link(owner TEXT PRIMARY KEY,code TEXT UNIQUE NOT NULL);
+    CREATE TABLE IF NOT EXISTS gc_origin(phone TEXT PRIMARY KEY,source TEXT NOT NULL,owner TEXT);
     CREATE TABLE IF NOT EXISTS gc_application(
       phone TEXT PRIMARY KEY,area TEXT NOT NULL,instagram TEXT NOT NULL,notice TEXT DEFAULT '',attempt REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_welcome(phone TEXT PRIMARY KEY,seen INTEGER DEFAULT 0,queued INTEGER DEFAULT 0);
@@ -122,6 +124,15 @@ def active(c,p,rid=None):
 def eligible(m):
     return m['visits']>=10 and m['sales']>=1300000 and m['last']<time.time()-365*86400 and not blocked(m)
 def blocked(m):return m['late']>=2 or m['absent']
+def referral(c,m):
+    if not m or m['approval']!='approved' or blocked(m):return ''
+    p=m['phone']
+    row=get(c,'SELECT code FROM gc_link WHERE owner=?',p)
+    if not row:
+        c.execute('INSERT OR IGNORE INTO gc_link VALUES(?,?)',(p,secrets.token_urlsafe(24)))
+        row=get(c,'SELECT code FROM gc_link WHERE owner=?',p)
+    return URL+'/apply#ref='+row[0]
+
 def info(c,p,focus=None):
     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
     if not m:return {'register':True,'mobile':p}
@@ -135,7 +146,7 @@ def info(c,p,focus=None):
            duration=r['duration_minutes'],created=r['booked']*1000))
     b=next((v for v in books if v['id']==focus),books[0] if books else None)
     intro=bool(get(c,'SELECT 1 FROM gc_welcome WHERE phone=? AND seen=0',p))
-    return dict(guide=member_guide(m),welcome=WELCOME if intro else '',member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
+    return dict(guide=member_guide(m),welcome=WELCOME if intro else '',member=dict(referral=referral(c,m),mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
          state=dict(book=b,books=books,days=days,limit=limit,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
 def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
@@ -224,11 +235,11 @@ def settle(c,app,m,r,action,x):
 
 def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
-        rows=c.execute("""SELECT i.area,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
-        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN
+        rows=c.execute("""SELECT o.source,ref.shop AS origin_shop,ref.nickname AS origin_name,ref.rowid AS origin_id,i.area,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
+        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN gc_origin o ON o.phone=m.phone LEFT JOIN gc_member ref ON ref.phone=o.owner LEFT JOIN
         (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
          WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY m.approval='pending' DESC,r.visit_at IS NULL,r.visit_at,m.joined DESC""")
-        return {'rows':[{**{k:m[k] for k in ('area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+        return {'rows':[{**{k:m[k] for k in ('source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
     if admin:
         m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
         check(m)
@@ -363,11 +374,20 @@ def apply_invite(c,p,x,result):
 def submit_application(c,app,p,x):
     old=get(c,'SELECT approval FROM gc_member WHERE phone=?',p)
     if old:return {'status':old['approval']}
+    code=clean(x.get('ref',''),64,False)
+    source='店舗共有' if x.get('shared') is True else 'Instagram用URL'
+    owner=None
+    if code:
+        member=get(c,'SELECT m.* FROM gc_link l JOIN gc_member m ON l.owner=m.phone WHERE l.code=?',code)
+        check(member and member['approval']=='approved' and not blocked(member) and member['phone']!=p,'この紹介リンクは利用できません。紹介者にご確認ください。')
+        owner=member['phone']
+        source='会員紹介'
     area=clean(x.get('area'),60)
     ig=clean(x.get('instagram',''),31,False).lstrip('@')
     check(re.fullmatch(r'[a-zA-Z0-9._]{0,30}',ig),'Instagramのユーザーネームをご確認ください。')
     operate(app,c,p,x,'register',False)
     c.execute('INSERT INTO gc_application(phone,area,instagram) VALUES(?,?,?)',(p,area,ig))
+    c.execute('INSERT INTO gc_origin VALUES(?,?,?)',(p,source,owner))
     return {'status':'received'}
 
 def staff_action(c,app,x,a):
@@ -466,8 +486,14 @@ def handle(h,app):
                     headers['Set-Cookie']='__Host-tsguest=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'
                     result={'login':True}
                 else:
+                    if a=='register':
+                        invite=lookup(c,'staff-invite',clean(x.get('invite',''),64,False))
+                        check(invite and invite['value']==session['value'],'この番号で有効な店舗招待が必要です。')
                     result=operate(app,c,session['value'],x,a,False)
-                    if a=='register':result=apply_invite(c,session['value'],x,result)
+                    if a=='register':
+                        result=apply_invite(c,session['value'],x,result)
+                        check('member' in result,'招待期限をご確認ください。')
+                        c.execute("INSERT INTO gc_origin(phone,source) VALUES(?,'店舗SMS招待')",(session['value'],))
             c.commit()
         return reply(result)
     except (ValueError,TypeError,KeyError) as ex:return reply({'error':str(ex) if type(ex)==ValueError and str(ex).isascii()==False else '入力内容・予約状況をご確認ください。'},400)

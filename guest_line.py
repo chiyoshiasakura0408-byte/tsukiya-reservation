@@ -222,7 +222,11 @@ def handle(app,c,u,e,jobs):
         return send('LINE連携が完了しました。',MENU)
     if not m and text in ('登録','登録・本人確認','紹介する'):
         cmd='invite' if text=='紹介する' else 'begin'
-    if cmd=='invite':return send('同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\nご本人のLINEで「同伴予約」と送信してください。\n'+BOT,[share('LINEで紹介する','西天満つきや｜同伴予約のご案内\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+BOT),HOME])
+    if cmd=='invite' and m:
+        url=gc.referral(c,m)
+        if not url:return send('現在、ご紹介はご利用いただけません。',[HOME])
+        body='西天満つきや｜同伴予約のご案内\nホステス様限定です。下記からお申し込みください。店舗承認後にご利用いただけます。\n'+url
+        return send('あなた専用の紹介リンクです。店舗に紹介元として記録されます。ご紹介先の方は店舗承認後にご利用いただけます。',[share('LINEで紹介する',body),dict(type='clipboard',label='紹介文をコピー',clipboardText=body),HOME])
     if not m:
         if cmd=='begin':
             return send('ご本人の携帯電話番号を入力してください。SMSで認証コードをお送りします。',[HOME],'phone')
@@ -242,22 +246,11 @@ def handle(app,c,u,e,jobs):
                 save(c,u,s)
                 return message('コードが違います。もう一度入力してください。',[HOME])
             mobile=s['phone']
-            if gc.get(c,'SELECT 1 FROM gc_member WHERE phone=?',mobile):
+            existing=gc.get(c,'SELECT approval FROM gc_member WHERE phone=?',mobile)
+            if existing and existing['approval']=='approved':
                 attach(c,u,mobile)
-                if gc.get(c,'SELECT approval FROM gc_member WHERE phone=?',mobile)[0]!='approved':return waiting()
                 return send('ご登録済みの会員情報を引き継ぎました。',[('空席を見る','new'),('会員情報','profile')])
-            return send('ホステス様限定の利用申請です。在籍店舗を入力してください。',[HOME],'shop',phone=mobile)
-        if step in ('shop','nickname','referrer') and (text and not cmd or cmd=='skip' and step=='referrer'):
-            s[step]='' if cmd=='skip' else gc.clean(text,24 if step=='nickname' else 40)
-            s.pop('step')
-            if step=='shop':return send('源氏名を入力してください。',[HOME],'nickname',**s)
-            if step=='nickname':return ask('ご紹介者のお名前を入力してください（任意）。','referrer',**s)
-            nonce=secrets.token_hex(8)
-            return send(f"在籍店舗　{s['shop']}\n源氏名　{s['nickname']}\nご紹介者　{s['referrer'] or 'なし'}\n\n"+POLICY+'\n登録情報は本人確認・予約管理・来店実績と予約通知に使用します。',[('同意して利用申請','join:'+nonce),HOME],'agree',nonce=nonce,**s)
-        if step=='agree' and cmd=='join:'+s['nonce']:
-            gc.operate(app,c,s['phone'],dict(s,agree=True),'register',False)
-            attach(c,u,s['phone'])
-            return waiting()
+            if existing:return send('申請は承認されていません。店舗からのご案内をお待ちください。',[HOME])
         save(c,u,{})
         return welcome_card()
     if cmd=='home':
@@ -367,10 +360,9 @@ def welcome_card():
     body=[dict(type='text',text='西天満つきや',size='sm',color='#D8D2C6',align='center'),
           dict(type='text',text='同伴予約',size='xxl',weight='bold',align='center',color='#F5F0E4'),
           dict(type='separator',color='#756F63',margin='lg'),
-          dict(type='text',text='まいどおおきに。\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n初回のみ、SMSでご本人確認をお願いします。Webでご登録済みの方は、会員情報を引き継げます。',wrap=True,size='md',color='#F5F0E4',margin='lg')]
-    body.append(dict(type='button',style='primary',color='#554D3F',margin='xl',action=post('登録・本人確認','begin')))
-    body.append(dict(type='button',style='link',color='#F5F0E4',height='sm',action=post('紹介する','invite')))
-    return dict(type='flex',altText='西天満つきや｜同伴予約　初回のご登録・本人確認',contents=dict(type='bubble',size='mega',body=dict(type='box',layout='vertical',spacing='sm',paddingAll='22px',backgroundColor='#0B0B09',contents=body)))
+          dict(type='text',text='まいどおおきに。\n同伴予約はホステス様限定の招待・承認制です。友だち追加だけではご登録いただけません。\n初めての方は店舗の招待SMSまたは会員様の紹介リンクをご利用ください。Instagramで申請済みの方は承認のご案内をお待ちください。',wrap=True,size='md',color='#F5F0E4',margin='lg')]
+    body.append(dict(type='button',style='primary',color='#554D3F',margin='xl',action=post('承認済みの方の本人確認','begin')))
+    return dict(type='flex',altText='西天満つきや｜同伴予約　ご利用案内',contents=dict(type='bubble',size='mega',body=dict(type='box',layout='vertical',spacing='sm',paddingAll='22px',backgroundColor='#0B0B09',contents=body)))
 
 _menu_next=0
 def ensure_guest_menu(c):

@@ -10,7 +10,7 @@
 <p>店舗からのSMS招待は、宛先の番号で本人確認後、審査なしで利用できます（7日間有効）。Instagram・LINEでのご紹介は店舗承認制です。</p>
 <label>送信先の携帯電話番号<input id="clubPhone" type="tel" placeholder="090-0000-0000" maxlength="16" autocomplete="off"></label>
 <button id="clubSms" type="button">審査なしの招待URLをSMSで送信</button>
-<a id="clubShare" target="_blank" rel="noopener">同伴予約専用LINEを共有</a>
+<a id="clubShare" target="_blank" rel="noopener">申請URLをLINEで共有（承認制）</a>
 <button type="button" id="clubCopy">紹介文とURLをコピー</button>
 <label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest/apply" onclick="this.select()"></label>
 <output id="clubStatus" aria-live="polite"></output>
@@ -18,7 +18,7 @@
 <details id="clubManage"><summary>利用申請・同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></details>
 <script>
 (()=>{
-const el=id=>document.getElementById('club'+id),url=location.origin+'/guest-line',status=el('Status')
+const el=id=>document.getElementById('club'+id),url=location.origin+'/guest/apply#staff',status=el('Status')
 el('Share').href='https://line.me/R/share?text='+encodeURIComponent('西天満つきや｜同伴予約のご案内\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+url)
 const invitation='西天満つきや｜同伴予約のご案内\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+url
 el('Copy').onclick=async()=>{try{await navigator.clipboard.writeText(invitation);status.textContent='コピーしました。'}catch{status.textContent=invitation}}
@@ -36,6 +36,17 @@ el('Sms').onclick=async e=>{
 async function loadClub(){
  const area=el('Rows')
  try{const v=await api('list');area.textContent='同伴専用LINE連携 '+(v.line?'設定済み':'未設定')+' ／ '+v.rows.length+'名 ／ 承認待ち '+v.rows.filter(r=>r.approval==='pending').length+'名'
+ const byId=new Map(v.rows.map(r=>[r.mid,r]))
+ function path(r){
+  const seen=new Set(),parts=[]
+  while(r&&!seen.has(r.mid)){
+   seen.add(r.mid)
+   if(!r.origin_id){parts.unshift(r.source||(r.area?'旧申請URL':'経路不明'));break}
+   parts.unshift(r.origin_shop+'・'+r.origin_name+'様')
+   r=byId.get(r.origin_id)
+  }
+  return ' ／ 流入経路（リンク発行元） '+parts.join(' → ')
+ }
  for(const r of v.rows){
  let box=document.createElement('div');box.style.cssText='border-top:1px solid #aaa;padding:12px 0;overflow-wrap:anywhere'
  box.textContent=r.shop+' '+r.nickname+'様・来店'+r.visits+'回'+(r.blocked?' 利用停止':'')+(r.vip===2?' VIP':r.vip?' VIP招待中':'')
@@ -45,12 +56,14 @@ async function loadClub(){
  if(!confirm(key==='approve'&&r.area?r.nickname+'様の在籍情報を確認済みですか？ 承認すると申請時の番号に予約専用LINEをSMSで案内します。':r.nickname+'様 '+label+(key==='settle'?' '+value+'円':'')+'を実行しますか？'))return
  b.disabled=true;try{const result=await api(key,{mid:r.mid,joined:r.joined,rid:r.id,paid:value,reviewed:key==='approve'});if(result.sms===false)alert('承認済みです。SMS送信を確認できません。送信状況をご確認のうえ再送してください。');await loadClub()}catch(err){alert(err.message);b.disabled=false}}}
  if(r.approval==='pending'||r.approval==='hold'){
-  box.textContent=(r.approval==='pending'?'【承認待ち】':'【保留中】')+r.shop+' ／ '+r.nickname+'様　携帯末尾 '+r.tail+'　紹介者 '+(r.referrer||'未記入')
-  if(r.area)box.textContent+=' ／ Instagram申請 ／ '+r.area+' ／ '+(r.instagram?'@'+r.instagram:'アカウント未記入')
+  box.textContent=(r.approval==='pending'?'【承認待ち】':'【保留中】')+r.shop+' ／ '+r.nickname+'様　携帯末尾 '+r.tail+'　紹介者（自己申告） '+(r.referrer||'未記入')
+  box.textContent+=path(r)
+  if(r.area)box.textContent+=' ／ '+r.area+' ／ '+(r.instagram?'@'+r.instagram:'アカウント未記入')
   action(r.area?'承認して専用LINEをSMS案内':'利用を承認','approve')
   if(r.approval==='pending')action('保留','hold')
   area.append(box);continue
  }
+ if(r.source)box.textContent+=path(r)
  if(r.notice){box.append(document.createTextNode(' ／ 専用LINE案内SMS '+({sent:'送信受付済み',sending:'送信確認中',failed:'送信未確認'}[r.notice])));if(!r.blocked)action('専用LINE案内SMSを再送','resend')}
  if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
  paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}

@@ -122,7 +122,7 @@ f.onsubmit=e=>{e.preventDefault()
 for(const key of ['shop','nickname']){const x=f.elements[key];if(!x.value.trim()){x.value='';x.reportValidity();return}}
 mutate('edit',{shop:f.elements.shop.value,nickname:f.elements.nickname.value},2,'登録情報を更新しました。')}
 }
-const common=location.origin+'/guest-line',iso=d=>new Date(d*day).toISOString().slice(0,10)
+const iso=d=>new Date(d*day).toISOString().slice(0,10)
 let member={},line=false,inventory={},busy=false
 function signup(on){tabs.hidden=on;document.querySelector('main').classList.toggle('signup',on)}
 async function request(action,data={}){
@@ -142,8 +142,8 @@ const instagram=location.hash==='#instagram'
 function login(){
  signup(true);s=fresh();member={};page=-1
  app.innerHTML=card(`<div class="tag">PRIVATE GUEST</div><h2>${invite?'同伴予約へのご招待':instagram?'同伴予約の利用申請':'同伴予約・本人確認'}</h2>
- <p>${invite?'ホステス様限定のご招待です。SMSを受け取った番号で認証すると、登録後すぐにご利用いただけます。別の番号での申請には店舗の承認が必要です。':'同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。'}<br>初めての方はご本人の携帯番号を、登録済みの方は同じ番号をご入力ください。SMS認証後に会員情報を引き継ぎます。</p>
- <form id="smsForm"><label>携帯電話番号<input name="mobile" type="tel" autocomplete="tel-national" placeholder="090-0000-0000" maxlength="16" required></label><button class="go">認証コードをSMSで受け取る</button></form>`)+shareBox()
+ <p>${invite?'ホステス様限定のご招待です。SMSを受け取った番号で認証すると、登録後すぐにご利用いただけます。別の番号では登録できません。':'承認済みの会員様専用です。初めての方は店舗の招待SMSまたは会員様の紹介リンクをご利用ください。'}<br>ご登録の携帯番号をご入力ください。SMS認証後に会員情報を引き継ぎます。</p>
+ <form id="smsForm"><label>携帯電話番号<input name="mobile" type="tel" autocomplete="tel-national" placeholder="090-0000-0000" maxlength="16" required></label><button class="go">認証コードをSMSで受け取る</button></form>`)
  document.getElementById('smsForm').onsubmit=e=>{e.preventDefault();const mobile=e.target.elements.mobile.value
  guard(async()=>{const {challenge}=await request('sms',{mobile})
  app.innerHTML=card(`<h2>SMS認証</h2><p>末尾 ${safeName(mobile.slice(-4))} に送信した6桁のコードを入力してください。有効時間は5分間です。</p><form id="checkPin"><label>認証コード<input name="pin" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button class="go">認証して進む</button></form>`+btn('番号を変更・再送','login()','wide'))
@@ -151,8 +151,13 @@ function login(){
  })}
 }
 function enroll(p,invited,invalid){
+ if(!invited){
+  signup(true);member={};s=fresh();page=-1
+  app.innerHTML=card('<h2>ご利用案内</h2><p>'+(invalid?'招待の期限切れ、使用済み、または送信先と異なる番号です。':'この番号は登録されていません。')+'店舗の招待SMSまたは会員様の紹介リンクからお手続きください。</p>'+btn('番号を変更する','login()','wide')+btn('ログアウト','logout()','wide'))
+  return
+ }
  signup(true)
- app.innerHTML=card(`<h2>${invited?'同伴予約の会員登録':'同伴予約の利用申請'}</h2><p>${invalid?'招待の期限切れ、使用済み、または送信先番号と異なるため、通常の申請となります。<br>':''}${invited?'店舗からのご招待を確認しました。ご登録後すぐにご利用いただけます。':'同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。'}</p><p>${safeName(p)}　認証済み</p>
+ app.innerHTML=card(`<h2>同伴予約の会員登録</h2><p>店舗からのご招待を確認しました。ご登録後すぐにご利用いただけます。</p><p>${safeName(p)}　認証済み</p>
  <form id="enroll"><label>在籍店舗<input name="shop" maxlength="40" required></label>
  <label>源氏名<input name="nickname" maxlength="24" required></label>
  <label>ご紹介者 <small>任意</small><input name="referrer" maxlength="40"></label>
@@ -160,11 +165,12 @@ function enroll(p,invited,invalid){
  <label class="agree"><input type="checkbox" required>上記に同意します</label><button class="go">${invited?'登録して利用を開始する':'利用を申請する'}</button></form>`+btn('ログアウト','logout()','wide'))
  document.getElementById('enroll').onsubmit=e=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.target));mutate('register',{...fields,agree:true,invite},invited?0:2,'')}
 }
-const invitation='西天満つきや｜同伴予約のご案内\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+common
+const invitation=()=>'西天満つきや｜同伴予約のご案内\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+member.referral
 function shareBox(){
- return card('<h2>お知り合いにご紹介</h2><p>同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。<br>会員情報やご予約を含まない共通URLです。</p><a class="calendar" target="_blank" rel="noopener" href="https://line.me/R/share?text='+encodeURIComponent(invitation)+'">LINEで紹介する</a>'+btn('紹介文とURLをコピー','copyURL()','wide'))
+ if(!member.referral)return ''
+ return card('<h2>お知り合いにご紹介</h2><p>同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。<br>あなた専用の紹介URLです。店舗に紹介元として記録されます。</p><a class="calendar" target="_blank" rel="noopener" href="https://line.me/R/share?text='+encodeURIComponent(invitation())+'">LINEで紹介する</a>'+btn('紹介文とURLをコピー','copyURL()','wide'))
 }
-async function copyURL(){try{await navigator.clipboard.writeText(invitation);alert('登録URLをコピーしました。')}catch{prompt('ご紹介文',invitation)}}
+async function copyURL(){try{await navigator.clipboard.writeText(invitation());alert('登録URLをコピーしました。')}catch{prompt('ご紹介文',invitation())}}
 function lineBox(){
  return card('<h2>同伴予約専用LINE</h2><p>4日前12時・前日18時・当日12時にご案内します。</p>'+(member.linked?'<b>連携済み</b>'+btn('連携を解除','unlinkLine()','wide'):line?go('LINEと連携する','connectLine()')+'<div id="lineLink"></div>':'<p>現在、LINE通知の設定を準備中です。</p>')+btn('連携状況を更新','jump(2)','wide'))
 }
