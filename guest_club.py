@@ -153,7 +153,7 @@ def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
     return v
 TIMES=('18:00','20:30')
-def stock(app,c,day,n,clock='18:00',days=14,exempt=False):
+def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None):
     check(clock in TIMES)
     rnd=1 if clock=='18:00' else 2
     today=now().date()
@@ -169,7 +169,13 @@ def stock(app,c,day,n,clock='18:00',days=14,exempt=False):
         idx=int(room!='COUNTER')
         if candidates[idx] or not app.web_party_allowed(day,room,n):continue
         if idx and get(c,"SELECT 1 FROM seat_blocks WHERE visit_date=? AND seating_area=? AND time_text=?",ds,room,clock):continue
-        if app.availability_check(c,room,ds+'T'+clock,n,None if idx else rnd,150)[0]:candidates[idx]=room
+        result=app.availability_check(c,room,ds+'T'+clock,n,None if idx else rnd,150)
+        if result[0]:
+            candidates[idx]=room
+        elif full is not None:
+            reason=str(result[1]) if len(result)>1 else ''
+            if reason.startswith('カウンター残り') or '予約があります' in reason or '満室' in reason or '満席' in reason:
+                full.add(idx)
     return dict(areas=candidates,price=price,course=course)
 def enqueue(c,r,tag,text,end):
     uid=get(c,'SELECT guest_uid FROM gc_member WHERE phone=?',r['owner'])[0]
@@ -322,16 +328,21 @@ def operate(app,c,p,x,a,admin,via_line=False):
         if a=='calendar':
             start=now().date()
             out={}
+            sold={}
             for i in range(days+1):
                 day=start+timedelta(days=i)
                 slots={}
+                full=set()
                 for clock in (() if day.isoformat() in taken else TIMES):
                     for n in range(2,9):
-                        v=stock(app,c,day,n,clock,days,exempt)
+                        v=stock(app,c,day,n,clock,days,exempt,full)
                         if v is None:break
                         if any(v['areas']):
                             slots.setdefault(clock,{})[n]=dict(v,areas=list(map(bool,v['areas'])))
                 out[day.isoformat()]=slots
+                unavailable=full-{i for t in slots.values() for v in t.values() for i,available in enumerate(v['areas']) if available}
+                if unavailable:sold[day.isoformat()]=sorted(unavailable)
+            if x.get('withStatus') is True:return dict(calendar=out,sold=sold)
             return out
         n=party(x.get('party'))
         if a=='stock':
@@ -344,8 +355,11 @@ def operate(app,c,p,x,a,admin,via_line=False):
         clock=x.get('clock','18:00')
         check(dt>now().date(),'同伴予約の受付はご来店前日の24時までです。')
         check(ds not in taken,'同じ日のご予約は1件までです。')
-        opt=stock(app,c,dt,n,clock,days,exempt)
+        full=set()
+        opt=stock(app,c,dt,n,clock,days,exempt,full)
         seat=x.get('seat')
+        if opt and type(seat)==int and seat in full and not opt['areas'][seat]:
+            raise ValueError('満席の為ご案内できません')
         check(opt and type(seat)==int and seat in (0,1) and opt['areas'][seat] and opt['price']*n==x.get('amount'),'空席または料金が変わりました。再度ご確認ください。')
         area=opt['areas'][seat]
         guest=clean(x.get('name',''),48,False)

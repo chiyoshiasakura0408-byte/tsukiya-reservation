@@ -36,6 +36,12 @@ nav button.on{background:#211e18;color:#ead4a4;box-shadow:inset 0 -2px #c2a265}
 #app .progress .done{color:#d7b779;border-top-color:#b1935b}
 #app .progress .now{color:#fff;border-top-color:#fff;font-weight:700}
 @media(max-width:370px){#app .wide.pick{padding-inline:3px;font-size:14px}#app .wide.pick:after{margin-left:5px;font-size:11px}#app .counts button.pick:before{margin-right:2px}#app .progress ~ .go{font-size:14px}}
+#app .days button.sold:disabled,#app .wide.sold:disabled{opacity:1;background:#251c19;border:1px solid #63473b;color:#f0bba6}
+#app .sold small{display:block;font:600 11px/1.2 system-ui;color:#efb69e}
+#app .days .sold{line-height:1.15;font-size:14px;min-height:46px}
+#app .wide.sold{padding:10px 4px;font-size:15px}
+#app .wide.sold small{font-size:13px;margin-top:5px}
+#app .fullNote{color:#f0bba6;font-size:14px;margin:14px 0;line-height:1.6}
 </style><style>
 :root{color-scheme:dark}body,main,header,dialog{background:#0c0c0b;color:#f4f0e8}main{--rail:0px!important;padding:0 5.6% 36px;max-width:560px;padding-inline:min(5.6vw,30px)}header{padding:14px 0 22px;border-bottom:1px solid #49463f;letter-spacing:3px;font:14px Georgia,serif;color:#bdb6aa}section,main section,main.signup section,footer{padding:0;margin:0}#app{padding-top:24px}h1{font:bold clamp(30px,8vw,39px) Georgia,serif;color:#f5f0e6;margin:9px 0 24px}h2{font:600 19px/1.55 system-ui;margin:14px 0}p,footer,.tag,.guest span,#editMember label,.guest,.bot span{color:#c6bfb2;font-size:14px}footer{margin:32px 0}article,.signup article{background:transparent;padding:16px 0;border:0;border-top:1px solid #393630;border-radius:0}button,.calendar,.map,.wide,.share,.row button{background:#141412;border:1px solid #403d37;color:#f4f0e8;border-radius:5px;min-height:46px}button.pick,.go,nav button.on{background:#f4f0e8;color:#100f0d;border-color:#f4f0e8;box-shadow:none}.go{margin:20px 0 8px;min-height:50px}button:disabled{opacity:.32}nav{position:static;transform:none;width:100%;flex-direction:row;box-shadow:none;border-radius:0;background:none;margin-top:12px}nav button{writing-mode:horizontal-tb;height:44px;letter-spacing:0;color:#c6bfb2;font-size:13px}nav button+button{border:0}nav button{border:0}.bot b{display:none}.bot span,.notice,.reminder{background:#1c1a17;color:#e5dbca;border-radius:4px}input,textarea,#editMember input:read-only,select{color:#f5f1eb!important;background:#181715!important;border:1px solid #524d45!important}.red,.diet{color:#efab94}.progress,.days,.counts{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}.progress{margin-bottom:28px}.progress button{padding:9px 0 0;min-height:32px;text-align:left;white-space:nowrap;border:0;border-top:2px solid #47443e;color:#bdb7ac;background:none;border-radius:0;opacity:1;font-size:clamp(10px,3vw,13px)}.progress .now{border-color:#f4f0e8;color:#fff}.month{display:flex;align-items:center;justify-content:space-between;font:24px Georgia,serif;margin:18px 0 10px}.month button{width:44px;padding:0}.days{grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}.days small{color:#bdb7ac}.days button,.counts button{padding:0;font-size:16px}.days button{border:0;background:transparent;min-height:42px}.days button.pick{background:#f4f0e8}.counts{grid-template-columns:repeat(4,1fr)}.eyebrow{font-size:11px;letter-spacing:3px;color:#bfb8a9}.trail{color:#ead4ac}.signup h2{color:#f4f0e8}hr{border-color:#514d47}a{color:#e1ca9e}
 </style>
@@ -222,7 +228,9 @@ async function enter(v,i,message=''){
  render();window.scrollTo(0,0)
  if(page===0&&s.books.length<s.limit&&!suspended())await stock()
 }
-async function stock(){const result=await request('calendar');if(result){inventory=result;month=first(Date.parse(Object.keys(result)[0])/day);render()}}
+let sold={}
+const fullText='満席の為ご案内できません'
+async function stock(){const result=await request('calendar',{withStatus:true});if(result){inventory=result.calendar||result;sold=result.sold||{};month=first(Date.parse(Object.keys(result)[0])/day);render()}}
 const landing=()=>({'#new':0,'#check':1,'#profile':2}[location.hash])
 let step=0,clock='',month=0
 const first=x=>{let t=new Date(x*day);return Date.UTC(t.getUTCFullYear(),t.getUTCMonth(),1)/day}
@@ -236,15 +244,31 @@ function flow(){
  if(!step){
   if(!month)return h+'<p>空席を確認しています…</p>'
   let dt=new Date(month*day),start=Date.parse(Object.keys(inventory)[0])/day,end=start+s.days
+  let anyFull=false,anyOpen=false
   let cells=['月','火','水','木','金','土','日'].map(x=>'<small>'+x+'</small>').join('')+'<span></span>'.repeat((dt.getUTCDay()+6)%7)
   for(let x=month;x<nextMonth(month);x++){
    let open=Object.keys(inventory[iso(x)]||{}).length
+   if(!open&&sold[iso(x)]?.length){
+    anyFull=true
+    cells+=btn((x-month+1)+'<small>満席</small>','','sold',true)
+    continue
+   }
+   if(open)anyOpen=true
    cells+=btn(x-month+1,'d='+x+';seat=-1;clock=String();party=0;render()',x===d?'pick':'',!open)
   }
-  return h+'<h2>ご希望日をお選びください</h2><p>'+greeting()+s.days+'日先までの空席をご案内します。<br>ご予約はご来店前日の24時まで承ります。<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','month=first(month-1);render()','',month<=first(start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','month=nextMonth(month);render()','',month>=first(end))+'</div><div class="days">'+cells+'</div>'+go('店舗を選ぶ','move(1)',!d)
+  return h+'<h2>'+(anyFull&&!anyOpen?fullText:'ご希望日をお選びください')+'</h2><p>'+greeting()+s.days+'日先までの空席をご案内します。<br>ご予約はご来店前日の24時まで承ります。<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','month=first(month-1);d=null;render()','',month<=first(start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','month=nextMonth(month);d=null;render()','',month>=first(end))+'</div><div class="days">'+cells+'</div>'+(anyFull&&anyOpen?'<p class="fullNote">満席の日程　｜　'+fullText+'</p>':'')+(anyFull&&!anyOpen?'':go('店舗を選ぶ','move(1)',!d))
  }
  h+='<p class="trail">'+[date(d),step>1?seats[seat]:'',step>2?clock:'',step>3?party+'名様':''].filter(Boolean).join('　')+'</p>'
- if(step===1)return h+'<h2>店舗をお選びください</h2>'+seats.map((v,i)=>btn(v+'　'+smoking[i],'seat='+i+';party=0;clock=String();render()',seat===i?'wide pick':'wide',!Object.values(times()).some(t=>hasSeat(t,i)))).join('')+(seat>=0?notice():'')+go('時間を選ぶ','move(2)',seat<0)+back()
+ if(step===1){
+  const open=seats.map((_,i)=>Object.values(times()).some(t=>hasSeat(t,i)))
+  const full=sold[iso(d)]||[]
+  const buttons=seats.map((v,i)=>{
+   if(!open[i]&&full.includes(i))return btn(v+'<small>'+fullText+'</small>','','wide sold',true)
+   return btn(v+'　'+(open[i]?smoking[i]:'受付対象外'),'seat='+i+';party=0;clock=String();render()',seat===i&&open[i]?'wide pick':'wide',!open[i])
+  }).join('')
+  if(!open.some(Boolean))return h+'<h2>'+(full.length?fullText:'受付対象外です')+'</h2>'+back()
+  return h+'<h2>店舗をお選びください</h2>'+buttons+(open[seat]?notice():'')+go('時間を選ぶ','move(2)',!open[seat])+back()
+ }
  if(step===2)return h+'<h2>ご来店時間をお選びください</h2>'+Object.entries(times()).filter(([k,v])=>hasSeat(v,seat)).map(([k])=>btn(k,'clock=&quot;'+k+'&quot;;party=0;render()',clock===k?'wide pick':'wide')).join('')+go('人数を選ぶ','move(3)',!clock)+back()
  if(step===3)return h+'<h2>ご利用人数・ご要望</h2><div class="counts">'+Object.entries(times()[clock]).filter(([n,v])=>v.areas[seat]).map(([n])=>btn(n+'名','party='+n+';render()',party==n?'pick':'')).join('')+'</div>'+'<label class="guest">同伴の方のお名前 <span>任意</span><input id="guestName" autocomplete="off" maxlength="48" placeholder="例　山田 太郎" oninput="guestDraft=this.value"></label><p>ご入力いただいたお名前でご予約を承ります。ご入力のお名前は共有案内にも記載されます。空欄の場合は、ご登録の源氏名で承り、共有案内にはお名前を記載しません。</p>'+foodFields+go('予約内容を確認','move(4)',!party)+back()
  return h+'<h2>ご予約内容の確認</h2>'+card(summary(draftBooking())+notice()+'<p>'+policy+'<br>キャンセルごとに1段階、無断キャンセルの場合は最下位までランクが下がります。</p>')+go('規定に同意して予約を確定','book()')+back()
@@ -254,7 +278,17 @@ function flow(){
 
 function jump(i){guard(async()=>enter(await request('state'),i))}
 function mutate(a,x,i,m){guard(async()=>enter(await request(a,x),i,m))}
-function book(){const b=draftBooking();mutate('book',{party,clock,seat,day:iso(d),name:guestDraft,dislike,allergy,amount:b.amount,agree:true},1,'ご予約を承りました。')}
+function book(){guard(async()=>{
+ const b=draftBooking()
+ let result
+ try{result=await request('book',{party,clock,seat,day:iso(d),name:guestDraft,dislike,allergy,amount:b.amount,agree:true})}
+ catch(e){
+  if(e.message!==fullText)throw e
+  await enter(await request('state'),0,fullText+'。別の日程・店舗・時間をお選びください。')
+  return
+ }
+ await enter(result,1,'ご予約を承りました。')
+})}
 function selectBooking(i){s.book=s.books[i];stage='';msg='';render()}
 function ref(){const b=s.book;return {rid:b.id,amount:b.amount,visit:b.day+'T'+b.clock}}
 function changeGuest(name){mutate('name',{...ref(),name},1,'予約名を更新しました。必要に応じて案内を再共有してください。')}
