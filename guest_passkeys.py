@@ -77,6 +77,7 @@ def connect(app):
             public_key BLOB NOT NULL,
             sign_count INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS guest_passkey_usage (customer_id INTEGER PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS guest_passkey_attempts (
             token TEXT PRIMARY KEY NOT NULL,
             step TEXT NOT NULL,
@@ -323,7 +324,9 @@ def authenticate(app, db, origin, rp, secret, data, now):
     if data.get("forget") is True:
         db.execute("DELETE FROM guest_passkey_credentials WHERE customer_id=?", (row["id"],))
         db.execute("DELETE FROM guest_passkey_accounts WHERE customer_id=?", (row["id"],))
+        db.execute("DELETE FROM guest_passkey_usage WHERE customer_id=?", (row["id"],))
         return {"ok": True}
+    db.execute("INSERT OR IGNORE INTO guest_passkey_usage(customer_id) VALUES (?)", (row["id"],))
     db.execute("UPDATE guest_passkey_credentials SET sign_count=? WHERE credential_id=?",
                (assertion.new_sign_count, credential_id))
     result = {"guest_name": row["name"], "phone": row["phone"], "email": row["email"],

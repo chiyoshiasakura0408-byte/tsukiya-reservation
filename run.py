@@ -3564,6 +3564,29 @@ class Handler(
             except Exception:
                 return self.send_json({"error": "Squareのカード情報を確認できませんでした。"}, 502)
 
+        if p == "/api/passkey-stats":
+            if not self.auth():
+                return self.send_json({"error": "unauthorized"}, 401)
+            c = con()
+            try:
+                c.execute("BEGIN")
+                tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                total = c.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+                registered = used = 0
+                if "guest_passkey_credentials" in tables:
+                    usage = ("LEFT JOIN guest_passkey_usage u ON u.customer_id=c.id"
+                             if "guest_passkey_usage" in tables else
+                             "LEFT JOIN (SELECT NULL AS customer_id) u ON 0")
+                    registered, used = c.execute("""
+                        SELECT COUNT(DISTINCT c.id), COUNT(DISTINCT u.customer_id)
+                        FROM customers c JOIN guest_passkey_accounts a ON a.customer_id=c.id
+                        JOIN guest_passkey_credentials k ON k.customer_id=c.id
+                        """ + usage).fetchone()
+                return self.send_json(dict(total=total, registered=registered, used=used),
+                                      headers={"Cache-Control": "no-store"})
+            finally:
+                c.close()
+
         if p == "/api/customers" or re.fullmatch(r"/api/customers/\d+", p):
             if not self.auth():
                 return self.send_json({"error": "unauthorized"}, 401)
