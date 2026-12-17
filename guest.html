@@ -170,6 +170,7 @@ function connectLine(){guard(async()=>{let v=await request('connect');if(v)docum
 function unlinkLine(){if(confirm('予約通知のLINE連携を解除しますか？'))mutate('disconnect',{},2,'連携を解除しました。')}
 function logout(){guard(async()=>{await request('logout');location.replace('/guest')})}
 function assign(v){member=v.member;s=v.state;line=v.line;if(s.book)s.book.d=Date.parse(s.book.day+'T00:00:00Z')/day;signup(false)}
+let memberGuide=''
 async function enter(v,i,message=''){
  if(!v)return
  if(v.approval){
@@ -178,6 +179,13 @@ async function enter(v,i,message=''){
   window.scrollTo(0,0);return
  }
  if(v.register)return enroll(v.mobile)
+ memberGuide=safeName(v.guide||'').replaceAll('\n','<br>')
+ if(v.welcome){
+  signup(true)
+  app.innerHTML=card('<div class="eyebrow">西天満つきや　｜　同伴予約</div><h2>ご利用開始のご案内</h2><p>'+safeName(v.welcome)+'</p><div>'+memberGuide+'</div>'+go('確認して進む',''))
+  document.querySelector('#app .go').onclick=()=>guard(async()=>enter(await request('guide-seen'),i))
+  window.scrollTo(0,0);return
+ }
  assign(v);page=i??(s.book?1:0);stage='';msg=message;d=null;guestDraft=dislike=allergy='';party=2;inventory={};month=step=0;clock="";seat=-1;party=0
  render();window.scrollTo(0,0)
  if(page===0&&!s.book&&!suspended())await stock()
@@ -235,7 +243,7 @@ else h+=flow()}
 if(page===1&&b&&!member.linked)h+=card('予約通知を受け取るには、会員情報でLINE連携をお願いします。'+btn('会員情報を開く','jump(2)','wide'))
 if(page===1)h+=b?card('<div class="tag">ご予約確定</div>'+summary(b)+guestEditor()+directions(b)+calendarLink(b)+'<p>'+policy+'</p>'+(stage==='cancel'?'<p class="red">'+(b.d-today()<=3?'キャンセル料は100％（'+total(b).toLocaleString('ja-JP')+'円）です。'+(s.count?'今回で直前キャンセルが2回となり、ご利用を停止します。':'直前キャンセル1回目として記録します。'):'直前取消の回数には加算されません。')+(level()?'ランクが1段階下がります。':'')+'</p>'+go('取消を確定する','cancel()')+btn('予約を残す','jump(1)','wide'):btn('予約をキャンセル','stage=\'cancel\';render()','wide red'))):card('現在のご予約はありません。'+go('予約画面へ','jump(0)'))
 if(page>=2)h+=card('<div class="tag">招待会員　／　<span id="alias"></span>様</div><h2>'+rank()+'</h2>'+(blocked?'<b class="red">利用停止</b><br>':s.vip===2?'<b>VIP会員</b><br>':s.vip===1?'<b>VIP招待中</b><br>':false?'<b>VIP候補</b><br>':'')+'来店 '+s.visits+'回　｜　直前キャンセル '+s.count+' / 2回<br>無断キャンセル '+(s.noShow?1:0)+' / 1回'+(page===3?'<p>VIP候補の仮基準は来店10回以上、売上条件達成、直近365日の直前取消なし。店舗承認後に招待します。</p>':remaining())+(page===2&&s.vip===1?go('VIP招待を受ける','mutate(&quot;accept&quot;,{},2)'):''))
-if(page===2)h+=memberPanel()+lineBox()+shareBox()+btn('ログアウト','logout()','wide')
+if(page===2)h+=card('<details><summary>ご予約・会員ランクと利用規定</summary><div>'+memberGuide+'</div></details>')+memberPanel()+lineBox()+shareBox()+btn('ログアウト','logout()','wide')
 app.innerHTML=h
 if(page===1&&b&&stage==='editName'){
 const x=document.getElementById('replacement')

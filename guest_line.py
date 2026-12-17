@@ -100,6 +100,7 @@ def deliver(app):
 def attach(c,uid,p):
     gc.check(not gc.get(c,'SELECT 1 FROM gc_member WHERE guest_uid=? AND phone<>?',uid,p),'すでに別の番号で登録されています。')
     gc.check(c.execute('UPDATE gc_member SET guest_uid=? WHERE phone=? AND (guest_uid IS NULL OR guest_uid=?)',(uid,p,uid)).rowcount,'別のLINEと連携済みです。Web会員情報から解除してください。')
+    gc.welcome_line(c,p)
 def rank(m):return max(i for i,n in enumerate(gc.RANKS) if m['credit']>=n*gc.UNIT)
 def details(b,shared=False):
     name,addr=place(b['seat'])

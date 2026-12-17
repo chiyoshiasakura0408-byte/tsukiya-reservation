@@ -13,8 +13,31 @@ RANKS=[0,1,3,5,10]
 URL='https://tsukiya-reservation.onrender.com/guest'
 def now(): return datetime.now(JST).replace(tzinfo=None)
 def digest(x): return hashlib.sha256(x.encode()).hexdigest()
+GUIDE="""【ご予約】
+ご利用開始時は、本日から2週間先（14日先）まで、同時に1件ご予約いただけます。
+
+【ランクアップ】
+ご来店実績とご利用金額に応じてランクが上がります。1回のご来店でも複数回分として反映される場合があります。次のランクまでの目安は「会員情報」でご確認ください。
+
+【キャンセルと降格】
+キャンセル1回につき1段階下がります。無断キャンセルの場合は最下位となります。
+ご来店日の3日前から、キャンセル料を100％申し受けます。
+
+【ご利用停止】
+無断キャンセル1回、またはご来店日の3日前から当日までの直前キャンセルが累計2回に達すると、ご利用を停止します。"""
+WELCOME="まいどおおきに。西天満つきやの同伴予約をご利用いただけるようになりました。"
+
+def welcome_line(c,p):
+    row=get(c,"""SELECT m.guest_uid FROM gc_member m JOIN gc_welcome w ON m.phone=w.phone
+                WHERE m.phone=? AND m.approval='approved' AND w.queued=0 AND m.guest_uid IS NOT NULL""",p)
+    if not row:return
+    msg=gl.message(WELCOME+'\n\n'+GUIDE,[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'ご利用開始のご案内')
+    gl.queue(c,row[0],msg,time.time()+86400)
+    c.execute('UPDATE gc_welcome SET queued=1 WHERE phone=?',(p,))
+
 def schema(c):
     c.executescript("""
+    CREATE TABLE IF NOT EXISTS gc_welcome(phone TEXT PRIMARY KEY,seen INTEGER DEFAULT 0,queued INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_member(phone TEXT PRIMARY KEY,shop TEXT,nickname TEXT,referrer TEXT,uid TEXT UNIQUE,
       visits INTEGER DEFAULT 0,credit INTEGER DEFAULT 0,sales INTEGER DEFAULT 0,late INTEGER DEFAULT 0,
       absent INTEGER DEFAULT 0,last REAL DEFAULT 0,vip INTEGER DEFAULT 0,joined REAL);
@@ -76,7 +99,8 @@ def info(c,p):
            party=r['party_size'],amount=r['amount'],course=r['course_name'],reservedFor=r['guest_name'],
            companionNamed=bool(r['companion']) and r['guest_name']==r['companion'],dislike=r['dislike'],allergy=r['allergy'],
            duration=r['duration_minutes'],created=r['booked']*1000)
-    return dict(member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
+    intro=bool(get(c,'SELECT 1 FROM gc_welcome WHERE phone=? AND seen=0',p))
+    return dict(guide=GUIDE,welcome=WELCOME if intro else '',member=dict(mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
          state=dict(book=b,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
 def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
@@ -176,6 +200,9 @@ def operate(app,c,p,x,a,admin,via_line=False):
         if a in ('approve','hold'):
             check(m['approval'] in ('pending','hold') and m['joined']==x.get('joined'),'申請状況が変わりました。更新してください。')
             c.execute('UPDATE gc_member SET approval=? WHERE phone=?',('approved' if a=='approve' else 'hold',p))
+            if a=='approve':
+                c.execute('INSERT OR IGNORE INTO gc_welcome(phone) VALUES(?)',(p,))
+                welcome_line(c,p)
             return {'ok':True}
         check(m['approval']=='approved','店舗承認待ちです。')
         if a=='vip':
@@ -199,6 +226,9 @@ def operate(app,c,p,x,a,admin,via_line=False):
     check(m,'先に会員登録をお願いします。')
     check(m['approval']=='approved','店舗承認後にご利用いただけます。')
     r=active(c,p)
+    if a=='guide-seen':
+        c.execute('UPDATE gc_welcome SET seen=1 WHERE phone=?',(p,))
+        return info(c,p)
     if a=='edit':
         c.execute('UPDATE gc_member SET shop=?,nickname=? WHERE phone=?',(clean(x.get('shop'),40),clean(x.get('nickname'),24),p))
     elif a=='connect':
