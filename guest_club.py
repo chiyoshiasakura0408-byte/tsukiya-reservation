@@ -26,6 +26,9 @@ def schema(c):
     CREATE INDEX IF NOT EXISTS gc_time ON gc_limits(t);
     CREATE TABLE IF NOT EXISTS gc_notices(rid INTEGER,tag TEXT,delivery TEXT UNIQUE,expires REAL,PRIMARY KEY(rid,tag));
     """)
+    if 'approval' not in {r[1] for r in c.execute('PRAGMA table_info(gc_member)')}:
+        with c:
+            c.execute("ALTER TABLE gc_member ADD COLUMN approval TEXT NOT NULL DEFAULT 'approved'")
 def init(app):
     with closing(app.con()) as c:
         schema(c)
@@ -65,6 +68,7 @@ def blocked(m):return m['late']>=2 or m['absent']
 def info(c,p):
     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
     if not m:return {'register':True,'mobile':p}
+    if m['approval']!='approved':return {'approval':m['approval']}
     r=active(c,p)
     b=None
     if r:
@@ -160,15 +164,20 @@ def settle(c,app,m,r,action,x):
 
 def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
-        rows=c.execute("""SELECT m.rowid AS mid,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
+        rows=c.execute("""SELECT m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
         m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN
         (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
-         WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY r.visit_at IS NULL,r.visit_at,m.joined DESC""")
-        return {'rows':[{**{k:m[k] for k in ('mid','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+         WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY m.approval='pending' DESC,r.visit_at IS NULL,r.visit_at,m.joined DESC""")
+        return {'rows':[{**{k:m[k] for k in ('mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
     if admin:
         m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
         check(m)
         p=m['phone']
+        if a in ('approve','hold'):
+            check(m['approval'] in ('pending','hold') and m['joined']==x.get('joined'),'申請状況が変わりました。更新してください。')
+            c.execute('UPDATE gc_member SET approval=? WHERE phone=?',('approved' if a=='approve' else 'hold',p))
+            return {'ok':True}
+        check(m['approval']=='approved','店舗承認待ちです。')
         if a=='vip':
             check(eligible(m) and not m['vip'])
             c.execute('UPDATE gc_member SET vip=1 WHERE phone=?',(p,))
@@ -184,10 +193,11 @@ def operate(app,c,p,x,a,admin,via_line=False):
     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
     if a=='register':
         check(not m and x.get('agree') is True)
-        c.execute('INSERT INTO gc_member(phone,shop,nickname,referrer,joined) VALUES(?,?,?,?,?)',
-          (p,clean(x.get('shop'),40),clean(x.get('nickname'),24),clean(x.get('referrer',''),40,False),time.time()))
+        c.execute('INSERT INTO gc_member(phone,shop,nickname,referrer,joined,approval) VALUES(?,?,?,?,?,?)',
+          (p,clean(x.get('shop'),40),clean(x.get('nickname'),24),clean(x.get('referrer',''),40,False),time.time(),'pending'))
         return info(c,p)
     check(m,'先に会員登録をお願いします。')
+    check(m['approval']=='approved','店舗承認後にご利用いただけます。')
     r=active(c,p)
     if a=='edit':
         c.execute('UPDATE gc_member SET shop=?,nickname=? WHERE phone=?',(clean(x.get('shop'),40),clean(x.get('nickname'),24),p))
@@ -277,7 +287,7 @@ def handle(h,app):
                 ip=h.headers.get('CF-Connecting-IP') or h.client_address[0]
                 throttle(c,[(a+p,60,1),(a+p,86400,6),(a+ip,3600,35),(a,86400,300)])
                 if admin:
-                    body='西天満つきや｜同伴予約専用窓口\n初めての方は携帯番号の認証後に会員登録をお願いします。\n'+(gl.BOT if line_ready(c) else URL)
+                    body='西天満つきや｜同伴予約専用窓口\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+(gl.BOT if line_ready(c) else URL)
                 else:
                     pin=f'{secrets.randbelow(1000000):06d}'
                     challenge=secrets.token_urlsafe(24)

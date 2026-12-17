@@ -140,7 +140,7 @@ async function guard(fn){
 function login(){
  signup(true);s=fresh();member={};page=-1
  app.innerHTML=card(`<div class="tag">PRIVATE GUEST</div><h2>同伴予約・本人確認</h2>
- <p>初めての方はご本人の携帯番号を、登録済みの方は同じ番号をご入力ください。SMS認証後に会員情報を引き継ぎます。</p>
+ <p>同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。<br>初めての方はご本人の携帯番号を、登録済みの方は同じ番号をご入力ください。SMS認証後に会員情報を引き継ぎます。</p>
  <form id="smsForm"><label>携帯電話番号<input name="mobile" type="tel" autocomplete="tel-national" placeholder="090-0000-0000" maxlength="16" required></label><button class="go">認証コードをSMSで受け取る</button></form>`)+shareBox()
  document.getElementById('smsForm').onsubmit=e=>{e.preventDefault();const mobile=e.target.elements.mobile.value
  guard(async()=>{const {challenge}=await request('sms',{mobile})
@@ -150,18 +150,19 @@ function login(){
 }
 function enroll(p){
  signup(true)
- app.innerHTML=card(`<h2>初回会員登録</h2><p>${safeName(p)}　認証済み</p>
+ app.innerHTML=card(`<h2>同伴予約の利用申請</h2><p>同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。</p><p>${safeName(p)}　認証済み</p>
  <form id="enroll"><label>在籍店舗<input name="shop" maxlength="40" required></label>
  <label>源氏名<input name="nickname" maxlength="24" required></label>
  <label>ご紹介者 <small>任意</small><input name="referrer" maxlength="40"></label>
  <div class="notice">${policy}</div><p>ご登録の情報は、予約管理、ご本人の確認、来店実績の管理とご連絡に使用します。</p>
- <label class="agree"><input type="checkbox" required>上記に同意します</label><button class="go">登録する</button></form>`+btn('ログアウト','logout()','wide'))
- document.getElementById('enroll').onsubmit=e=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.target));mutate('register',{...fields,agree:true},2,'ご登録ありがとうございます。会員情報からLINE連携にお進みください。')}
+ <label class="agree"><input type="checkbox" required>上記に同意します</label><button class="go">利用を申請する</button></form>`+btn('ログアウト','logout()','wide'))
+ document.getElementById('enroll').onsubmit=e=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.target));mutate('register',{...fields,agree:true},2,'利用申請を受け付けました。')}
 }
+const invitation='西天満つきや｜同伴予約のご案内\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+common
 function shareBox(){
- return card('<h2>お知り合いにご紹介</h2><p>会員情報やご予約を含まない共通URLです。</p><a class="calendar" target="_blank" rel="noopener" href="https://line.me/R/share?text='+encodeURIComponent('西天満つきや｜同伴予約・初回登録\n'+common)+'">LINEで登録URLを共有</a>'+btn('登録URLをコピー','copyURL()','wide'))
+ return card('<h2>お知り合いにご紹介</h2><p>同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。<br>会員情報やご予約を含まない共通URLです。</p><a class="calendar" target="_blank" rel="noopener" href="https://line.me/R/share?text='+encodeURIComponent(invitation)+'">LINEで紹介する</a>'+btn('紹介文とURLをコピー','copyURL()','wide'))
 }
-async function copyURL(){try{await navigator.clipboard.writeText(common);alert('登録URLをコピーしました。')}catch{prompt('登録URL',common)}}
+async function copyURL(){try{await navigator.clipboard.writeText(invitation);alert('登録URLをコピーしました。')}catch{prompt('ご紹介文',invitation)}}
 function lineBox(){
  return card('<h2>同伴予約専用LINE</h2><p>4日前12時・前日18時・当日12時にご案内します。</p>'+(member.linked?'<b>連携済み</b>'+btn('連携を解除','unlinkLine()','wide'):line?go('LINEと連携する','connectLine()')+'<div id="lineLink"></div>':'<p>現在、LINE通知の設定を準備中です。</p>')+btn('連携状況を更新','jump(2)','wide'))
 }
@@ -171,6 +172,11 @@ function logout(){guard(async()=>{await request('logout');location.replace('/gue
 function assign(v){member=v.member;s=v.state;line=v.line;if(s.book)s.book.d=Date.parse(s.book.day+'T00:00:00Z')/day;signup(false)}
 async function enter(v,i,message=''){
  if(!v)return
+ if(v.approval){
+  signup(true);member={};s=fresh();page=-1;inventory={};d=null;guestDraft=dislike=allergy=''
+  app.innerHTML=card('<div class="tag">西天満つきや　｜　同伴予約</div><h2>'+(v.approval==='hold'?'申請保留中':'店舗承認待ち')+'</h2><p>利用申請を受け付けました。店舗の承認後にご利用いただけます。</p>'+go('承認状況を確認','jump(0)')+btn('ログアウト','logout()','wide'))
+  window.scrollTo(0,0);return
+ }
  if(v.register)return enroll(v.mobile)
  assign(v);page=i??(s.book?1:0);stage='';msg=message;d=null;guestDraft=dislike=allergy='';party=2;inventory={};month=step=0;clock="";seat=-1;party=0
  render();window.scrollTo(0,0)
