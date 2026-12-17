@@ -233,6 +233,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
         if a in ('approve','hold'):
             check(m['approval'] in ('pending','hold') and m['joined']==x.get('joined'),'申請状況が変わりました。更新してください。')
             c.execute('UPDATE gc_member SET approval=? WHERE phone=?',('approved' if a=='approve' else 'hold',p))
+            c.execute("DELETE FROM gc_token WHERE kind='staff-invite' AND value=?",(p,))
             if a=='approve':
                 c.execute('INSERT OR IGNORE INTO gc_welcome(phone) VALUES(?)',(p,))
                 welcome_line(c,p)
@@ -337,6 +338,25 @@ def operate(app,c,p,x,a,admin,via_line=False):
     else:raise ValueError('操作を確認してください。')
     return info(c,p,x.get('rid'))
 
+def apply_invite(c,p,x,result):
+    # Called only after SMS verification or registration in a verified web session.
+    if not x.get('invite'):return result
+    invite=lookup(c,'staff-invite',clean(x['invite'],64))
+    if not invite or invite['value']!=p:
+        if result.get('register'):result['invalidInvite']=True
+        return result
+    if result.get('register'):
+        result['invited']=True
+        return result
+    c.execute("DELETE FROM gc_token WHERE kind='staff-invite' AND value=?",(p,))
+    if result.get('approval')=='pending':
+        c.execute("UPDATE gc_member SET approval='approved' WHERE phone=? AND approval='pending' AND absent=0 AND late<2",(p,))
+        if c.execute('SELECT changes()').fetchone()[0]:
+            c.execute('INSERT OR IGNORE INTO gc_welcome(phone) VALUES(?)',(p,))
+            welcome_line(c,p)
+            return info(c,p)
+    return result
+
 def handle(h,app):
     headers={'Cache-Control':'no-store'}
     def reply(obj,status=200):return h.send_json(obj,status,headers=headers)
@@ -357,7 +377,10 @@ def handle(h,app):
                 ip=h.headers.get('CF-Connecting-IP') or h.client_address[0]
                 throttle(c,[(a+p,60,1),(a+p,86400,6),(a+ip,3600,35),(a,86400,300)])
                 if admin:
-                    body='西天満つきや｜同伴予約専用窓口\n同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。\n'+(gl.BOT if line_ready(c) else URL)
+                    m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
+                    check(not m or (not blocked(m) and m['approval']!='hold'),'保留中または利用停止中のため、招待できません。')
+                    invite=token(c,'staff-invite',p,7*86400)
+                    body='西天満つきや｜同伴予約へのご招待（ホステス様限定）\nこの番号でSMS認証後、必要事項のご登録で審査なくご利用いただけます。招待は7日間有効です。\n'+URL+'#invite='+invite
                 else:
                     pin=f'{secrets.randbelow(1000000):06d}'
                     challenge=secrets.token_urlsafe(24)
@@ -368,7 +391,11 @@ def handle(h,app):
                 try:
                     result=app.send_sms(p,body=body)
                     if not result.get('sid'):raise RuntimeError()
-                except Exception:return reply({'error':'SMSの送信を確認できません。少し時間をおいてお試しください。'},503)
+                except Exception:
+                    if admin:
+                        c.execute("DELETE FROM gc_token WHERE kind='staff-invite' AND id=?",(digest(invite),))
+                        c.commit()
+                    return reply({'error':'SMSの送信を確認できません。少し時間をおいてお試しください。'},503)
                 return reply({'ok':True} if admin else {'challenge':challenge})
             if a=='verify':
                 challenge=clean(x.get('challenge'),64)
@@ -384,7 +411,7 @@ def handle(h,app):
                 c.execute("DELETE FROM gc_token WHERE (kind='sms' AND substr(value,1,11)=?) OR (kind='session' AND value=?)",(p,p))
                 key=token(c,'session',p,2592000)
                 headers['Set-Cookie']='__Host-tsguest='+key+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000'
-                result=info(c,p)
+                result=apply_invite(c,p,x,info(c,p))
             elif admin:result=operate(app,c,None,x,a[6:],True)
             else:
                 session=lookup(c,'session',key)
@@ -393,7 +420,9 @@ def handle(h,app):
                     c.execute('DELETE FROM gc_token WHERE id=?',(digest(key),))
                     headers['Set-Cookie']='__Host-tsguest=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'
                     result={'login':True}
-                else:result=operate(app,c,session['value'],x,a,False)
+                else:
+                    result=operate(app,c,session['value'],x,a,False)
+                    if a=='register':result=apply_invite(c,session['value'],x,result)
             c.commit()
         return reply(result)
     except (ValueError,TypeError,KeyError) as ex:return reply({'error':str(ex) if type(ex)==ValueError and str(ex).isascii()==False else '入力内容・予約状況をご確認ください。'},400)

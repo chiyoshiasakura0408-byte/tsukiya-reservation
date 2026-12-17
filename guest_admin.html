@@ -7,11 +7,12 @@
 #clubSend output{overflow-wrap:anywhere}
 </style>
 <details id="clubSend"><summary>同伴予約URL送信</summary>
-<p>同伴予約はホステス様限定です。必要事項をご入力いただき、当店の承認後にご利用いただけます。転送先ではご本人の携帯番号で認証します。</p>
+<p>店舗からのSMS招待は、宛先の番号で本人確認後、審査なしで利用できます（7日間有効）。Instagram・LINEでのご紹介は店舗承認制です。</p>
 <label>送信先の携帯電話番号<input id="clubPhone" type="tel" placeholder="090-0000-0000" maxlength="16" autocomplete="off"></label>
-<button id="clubSms" type="button">同伴予約URLをSMSで送信</button>
+<button id="clubSms" type="button">審査なしの招待URLをSMSで送信</button>
 <a id="clubShare" target="_blank" rel="noopener">同伴予約専用LINEを共有</a>
 <button type="button" id="clubCopy">紹介文とURLをコピー</button>
+<label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest#instagram" onclick="this.select()"></label>
 <output id="clubStatus" aria-live="polite"></output>
 <a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
 <details id="clubManage"><summary>利用申請・同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></details>
@@ -28,7 +29,7 @@ async function api(action,input={}){
 el('Sms').onclick=async e=>{
  const mobile=el('Phone').value.trim().replaceAll('-',''),b=e.currentTarget
  if(!/^0[789]0[0-9]{8}$/.test(mobile)){status.textContent='携帯電話番号をご確認ください。';return}
- if(!confirm(mobile+' 宛てに同伴予約URLをSMS送信しますか？'))return
+ if(!confirm(mobile+' 宛てに審査なしの招待URLをSMS送信しますか？'))return
  b.disabled=true;status.textContent='送信中…'
  try{await api('send',{mobile});status.textContent='SMS送信を受け付けました。';el('Phone').value=''}catch(err){status.textContent=err.message}finally{b.disabled=false}
 }
@@ -58,3 +59,4 @@ async function loadClub(){
 el('Manage').ontoggle=()=>{if(el('Manage').open)loadClub()};el('Refresh').onclick=loadClub
 })()
 </script>
+
