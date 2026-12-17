@@ -42,6 +42,8 @@ def welcome_line(c,p):
 
 def schema(c):
     c.executescript("""
+    CREATE TABLE IF NOT EXISTS gc_application(
+      phone TEXT PRIMARY KEY,area TEXT NOT NULL,instagram TEXT NOT NULL,notice TEXT DEFAULT '',attempt REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_welcome(phone TEXT PRIMARY KEY,seen INTEGER DEFAULT 0,queued INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_member(phone TEXT PRIMARY KEY,shop TEXT,nickname TEXT,referrer TEXT,uid TEXT UNIQUE,
       visits INTEGER DEFAULT 0,credit INTEGER DEFAULT 0,sales INTEGER DEFAULT 0,late INTEGER DEFAULT 0,
@@ -222,11 +224,11 @@ def settle(c,app,m,r,action,x):
 
 def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
-        rows=c.execute("""SELECT m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
-        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN
+        rows=c.execute("""SELECT i.area,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
+        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN
         (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
          WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY m.approval='pending' DESC,r.visit_at IS NULL,r.visit_at,m.joined DESC""")
-        return {'rows':[{**{k:m[k] for k in ('mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+        return {'rows':[{**{k:m[k] for k in ('area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
     if admin:
         m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
         check(m)
@@ -358,6 +360,42 @@ def apply_invite(c,p,x,result):
             return info(c,p)
     return result
 
+def submit_application(c,app,p,x):
+    old=get(c,'SELECT approval FROM gc_member WHERE phone=?',p)
+    if old:return {'status':old['approval']}
+    area=clean(x.get('area'),60)
+    ig=clean(x.get('instagram',''),31,False).lstrip('@')
+    check(re.fullmatch(r'[a-zA-Z0-9._]{0,30}',ig),'Instagramのユーザーネームをご確認ください。')
+    operate(app,c,p,x,'register',False)
+    c.execute('INSERT INTO gc_application(phone,area,instagram) VALUES(?,?,?)',(p,area,ig))
+    return {'status':'received'}
+
+def staff_action(c,app,x,a):
+    if a not in ('approve','resend'):return operate(app,c,None,x,a,True)
+    m=get(c,'SELECT m.*,i.attempt,i.notice FROM gc_member m JOIN gc_application i ON i.phone=m.phone WHERE m.rowid=?',x.get('mid'))
+    if not m:
+        check(a=='approve')
+        return operate(app,c,None,x,a,True)
+    check(m['joined']==x.get('joined') and not blocked(m))
+    if a=='approve':
+        check(x.get('reviewed') is True,'在籍情報をご確認ください。')
+        operate(app,c,None,x,a,True)
+    else:
+        check(m['approval']=='approved' and m['notice'] in ('sending','failed','sent'))
+        check(time.time()-m['attempt']>=60,'前回の送信から1分後に再度お試しください。')
+    p=m['phone']
+    throttle(c,[('approval:'+p,86400,5)])
+    ts=time.time()
+    c.execute("UPDATE gc_application SET notice='sending',attempt=? WHERE phone=?",(ts,p))
+    c.commit()
+    body='西天満つきや｜同伴予約のご利用を承認いたしました。\n下記より予約専用LINEを友だち追加し、「同伴予約」と送信してください。申請時と同じ携帯番号で本人確認をお願いします。\n'+gl.BOT
+    try:
+        ok=bool(app.send_sms(p,body=body).get('sid'))
+    except Exception:
+        ok=False
+    c.execute('UPDATE gc_application SET notice=? WHERE phone=? AND attempt=?',('sent' if ok else 'failed',p,ts))
+    return {'ok':True,'sms':ok}
+
 def handle(h,app):
     headers={'Cache-Control':'no-store'}
     def reply(obj,status=200):return h.send_json(obj,status,headers=headers)
@@ -373,10 +411,11 @@ def handle(h,app):
         key=cookies['__Host-tsguest'].value if '__Host-tsguest' in cookies else ''
         with closing(app.con()) as c,c:
             c.execute('BEGIN IMMEDIATE')
-            if a in ('sms','staff-send'):
+            if a in ('sms','apply-sms','staff-send'):
                 p=phone(x.get('mobile'))
                 ip=h.headers.get('CF-Connecting-IP') or h.client_address[0]
-                throttle(c,[(a+p,60,1),(a+p,86400,6),(a+ip,3600,35),(a,86400,300)])
+                scope='staff-send' if admin else 'sms'
+                throttle(c,[(scope+p,60,1),(scope+p,86400,6),(scope+ip,3600,35),(scope,86400,300)])
                 if admin:
                     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
                     check(not m or (not blocked(m) and m['approval']!='hold'),'保留中または利用停止中のため、招待できません。')
@@ -386,7 +425,7 @@ def handle(h,app):
                     pin=f'{secrets.randbelow(1000000):06d}'
                     challenge=secrets.token_urlsafe(24)
                     proof=hmac.new(app.TWILIO_AUTH_TOKEN.encode(),(challenge+p+pin).encode(),hashlib.sha256).hexdigest()
-                    c.execute('INSERT INTO gc_token VALUES(?,?,?,?,0)',(digest(challenge),'sms',p+proof,time.time()+300))
+                    c.execute('INSERT INTO gc_token VALUES(?,?,?,?,0)',(digest(challenge),a,p+proof,time.time()+300))
                     body='西天満つきや 認証コード '+pin+'（5分間有効）。他の方には教えないでください。'
                 c.commit()
                 try:
@@ -398,9 +437,9 @@ def handle(h,app):
                         c.commit()
                     return reply({'error':'SMSの送信を確認できません。少し時間をおいてお試しください。'},503)
                 return reply({'ok':True} if admin else {'challenge':challenge})
-            if a=='verify':
+            if a in ('verify','apply-submit'):
                 challenge=clean(x.get('challenge'),64)
-                row=lookup(c,'sms',challenge)
+                row=lookup(c,'apply-sms' if a=='apply-submit' else 'sms',challenge)
                 check(row and row['tries']<5,'認証の有効期限または試行回数を超えました。')
                 p=row['value'][:11]
                 pin=clean(x.get('pin'),6)
@@ -409,11 +448,16 @@ def handle(h,app):
                     c.execute('UPDATE gc_token SET tries=tries+1 WHERE id=?',(row['id'],))
                     c.commit()
                     return reply({'error':'認証コードをご確認ください。'},400)
+                if a=='apply-submit':
+                    result=submit_application(c,app,p,x)
+                    c.execute("DELETE FROM gc_token WHERE kind='apply-sms' AND substr(value,1,11)=?",(p,))
+                    c.commit()
+                    return reply(result)
                 c.execute("DELETE FROM gc_token WHERE (kind='sms' AND substr(value,1,11)=?) OR (kind='session' AND value=?)",(p,p))
                 key=token(c,'session',p,2592000)
                 headers['Set-Cookie']='__Host-tsguest='+key+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000'
                 result=apply_invite(c,p,x,info(c,p))
-            elif admin:result=operate(app,c,None,x,a[6:],True)
+            elif admin:result=staff_action(c,app,x,a[6:])
             else:
                 session=lookup(c,'session',key)
                 if not session:return reply({'login':True},401)
@@ -430,3 +474,4 @@ def handle(h,app):
     except Exception as ex:
         logging.error('guest endpoint: %s',type(ex).__name__)
         return reply({'error':'処理結果を確認できません。予約確認をご覧ください。'},503)
+

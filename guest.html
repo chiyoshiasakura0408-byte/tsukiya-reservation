@@ -262,6 +262,6 @@ if(page===0&&d&&step===3&&s.books.length<s.limit&&!blocked)document.getElementBy
 if(page>=2)document.getElementById('alias').textContent=member.nickname
 if(page===2)bindMember()}
 
-if(invite)login();else guard(async()=>enter(await request('state'),landing()))
+if(instagram)location.replace("/guest/apply");else if(invite)login();else guard(async()=>enter(await request('state'),landing()))
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 </script></html>

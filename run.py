@@ -3191,6 +3191,8 @@ class Handler(
         if p == "/guest-line":
             import guest_line
             return guest_line.open_line(self, sys.modules[__name__])
+        if p in ("/guest/apply", "/guest/apply/"):
+            return self.send_html((BASE / "guest_apply.html").read_text(encoding="utf-8"), loader=False)
         if p in ("/guest", "/guest/"):
             return self.send_html((BASE / "guest.html").read_text(encoding="utf-8"), loader=False)
         if gpt_reservations.handle_get(self, sys.modules[__name__], p, parse_qs(u.query)):

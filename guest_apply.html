@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>同伴予約の利用申請｜西天満つきや</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d0d0c;color:#f4efe6;font:15px/1.8 system-ui,sans-serif;color-scheme:dark}
+main{max-width:520px;margin:auto;padding:30px 6% 60px}header,footer{letter-spacing:.18em;font-family:serif}header{border-bottom:1px solid #48443d;padding-bottom:22px;font-size:19px}
+small,p,footer{color:#c8c2b7}small{font-weight:400}footer{text-align:center;font-size:12px;margin-top:40px}
+.tag{font:12px system-ui;letter-spacing:.2em;color:#cfb68d;margin-top:32px}h1{font:normal 26px/1.5 serif;letter-spacing:.04em;margin:10px 0}
+label{display:block;font-weight:600;margin:18px 0 0}input,button{width:100%;padding:14px 12px;margin-top:6px;font:16px system-ui;border:1px solid #534d44;border-radius:7px;background:#191816;color:inherit}
+button{background:#f4efe6;color:#141311;padding:16px;font-weight:600;margin-top:22px}button:disabled{opacity:.5}input:focus{outline:2px solid #cfb68d}input[type=checkbox]{width:21px;height:21px;vertical-align:middle;margin:0 6px 0 0}
+details{margin-top:24px;padding:14px 0;border-block:1px solid #48443d;font-size:14px}#error{color:#ffc4ad}#back{background:transparent;color:inherit;margin-top:12px}
+</style></head><body><main>
+<header>西天満つきや</header><div class="tag">GUEST APPLICATION</div>
+<h1>同伴予約の利用申請</h1>
+<section id="entry">
+<p>ホステス様限定・店舗承認制です。申請内容を確認し、承認後にご登録の携帯番号へ専用LINEのご案内をSMSでお送りします。</p>
+<form id="profile">
+<label>在籍店舗名<input name="shop" required maxlength="40" placeholder="店舗名"></label>
+<label>在籍店舗の所在地・エリア<input name="area" required maxlength="60" placeholder="例　大阪・北新地"></label>
+<label>源氏名<input name="nickname" required maxlength="24"></label>
+<label>携帯電話番号<input name="mobile" type="tel" required maxlength="16" autocomplete="tel-national" placeholder="090-0000-0000"></label>
+<label>Instagramアカウント <small>任意</small><input name="instagram" maxlength="31" autocapitalize="none" pattern="@?[a-zA-Z0-9._]{1,30}" placeholder="@ユーザーネーム"></label>
+<label>ご紹介者名 <small>任意</small><input name="referrer" maxlength="40"></label>
+<p>在籍確認をさせていただく場合がございます。虚偽の申告が確認された場合は、以後のご利用をお断りいたします。</p>
+<details><summary>ご利用条件・個人情報の取り扱い</summary>
+<p>お席・日時・予約件数には制限がございます。ご来店日の3日前からキャンセル料を100％申し受けます。無断キャンセル1回または直前キャンセル（3日前から当日まで）累計2回でご利用を停止します。</p>
+<p>入力情報は在籍・本人確認、利用審査、会員・予約管理およびご連絡に使用します。</p></details>
+<label><input type="checkbox" required>上記の内容に同意します</label>
+<button>認証コードをSMSで受け取る</button></form></section>
+<form id="verify" hidden><p id="note"></p><label>認証コード<input name="pin" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
+<button>本人確認をして申請する</button><button id="back" type="button">入力内容を修正・再送</button></form>
+<p id="result" role="status"></p><p id="error" role="alert"></p><footer>NISHITENMA TSUKIYA</footer></main>
+<script>
+const el=id=>document.getElementById(id)
+let data,challenge
+async function post(action,fields,done){
+ if(document.body.inert)return
+ document.body.inert=true;el('error').textContent='';el('result').textContent='送信中です…'
+ try{
+ const res=await fetch('/api/guest-club',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json','X-Tsukiya-Action':'guest-club'},body:JSON.stringify({...fields,action})})
+ const v=await res.json();if(!res.ok)throw Error(v.error||'送信できませんでした。')
+ el('result').textContent='';done(v);window.scrollTo(0,0)
+ }catch(e){el('result').textContent='';el('error').textContent=e.message}
+ finally{document.body.inert=false}
+}
+el('profile').onsubmit=e=>{
+ e.preventDefault();data=Object.fromEntries(new FormData(e.target))
+ for(const k of Object.keys(data))data[k]=data[k].trim()
+ if(!data.shop||!data.nickname||!data.area){el('error').textContent='在籍店舗名・エリア・源氏名をご入力ください。';return}
+ post('apply-sms',{mobile:data.mobile},v=>{
+ challenge=v.challenge;el('entry').hidden=true;el('verify').hidden=false
+ el('note').textContent='末尾'+data.mobile.slice(-4)+'に送信した6桁の認証コードを入力してください。5分間有効です。'
+ })
+}
+el('back').onclick=()=>{el('entry').hidden=false;el('verify').hidden=true;el('verify').reset();el('error').textContent=''}
+el('verify').onsubmit=e=>{
+ e.preventDefault()
+ post('apply-submit',{...data,agree:true,challenge,pin:e.target.elements.pin.value},v=>{
+ el('entry').remove();el('verify').remove();data=challenge=null
+ el('result').textContent=({approved:'この番号は登録済みです。ご利用状況については店舗へお問い合わせください。',hold:'申請を保留しております。店舗へお問い合わせください。',pending:'すでに申請を受け付けています。店舗の確認をお待ちください。'})[v.status]||'利用申請を受け付けました。店舗での承認後、予約専用LINEのご案内をSMSでお送りします。'
+ })
+}
+</script></body></html>

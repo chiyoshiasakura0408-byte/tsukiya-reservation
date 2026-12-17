@@ -12,7 +12,7 @@
 <button id="clubSms" type="button">審査なしの招待URLをSMSで送信</button>
 <a id="clubShare" target="_blank" rel="noopener">同伴予約専用LINEを共有</a>
 <button type="button" id="clubCopy">紹介文とURLをコピー</button>
-<label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest#instagram" onclick="this.select()"></label>
+<label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest/apply" onclick="this.select()"></label>
 <output id="clubStatus" aria-live="polite"></output>
 <a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
 <details id="clubManage"><summary>利用申請・同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></details>
@@ -42,14 +42,16 @@ async function loadClub(){
  let paid
  function action(label,key){const b=document.createElement('button');b.type='button';b.textContent=label;box.append(b)
  b.onclick=async()=>{const value=Number(paid?.value)
- if(!confirm(r.nickname+'様 '+label+(key==='settle'?' '+value+'円':'')+'を実行しますか？'))return
- b.disabled=true;try{await api(key,{mid:r.mid,joined:r.joined,rid:r.id,paid:value});await loadClub()}catch(err){alert(err.message);b.disabled=false}}}
+ if(!confirm(key==='approve'&&r.area?r.nickname+'様の在籍情報を確認済みですか？ 承認すると申請時の番号に予約専用LINEをSMSで案内します。':r.nickname+'様 '+label+(key==='settle'?' '+value+'円':'')+'を実行しますか？'))return
+ b.disabled=true;try{const result=await api(key,{mid:r.mid,joined:r.joined,rid:r.id,paid:value,reviewed:key==='approve'});if(result.sms===false)alert('承認済みです。SMS送信を確認できません。送信状況をご確認のうえ再送してください。');await loadClub()}catch(err){alert(err.message);b.disabled=false}}}
  if(r.approval==='pending'||r.approval==='hold'){
   box.textContent=(r.approval==='pending'?'【承認待ち】':'【保留中】')+r.shop+' ／ '+r.nickname+'様　携帯末尾 '+r.tail+'　紹介者 '+(r.referrer||'未記入')
-  action('利用を承認','approve')
+  if(r.area)box.textContent+=' ／ Instagram申請 ／ '+r.area+' ／ '+(r.instagram?'@'+r.instagram:'アカウント未記入')
+  action(r.area?'承認して専用LINEをSMS案内':'利用を承認','approve')
   if(r.approval==='pending')action('保留','hold')
   area.append(box);continue
  }
+ if(r.notice){box.append(document.createTextNode(' ／ 専用LINE案内SMS '+({sent:'送信受付済み',sending:'送信確認中',failed:'送信未確認'}[r.notice])));if(!r.blocked)action('専用LINE案内SMSを再送','resend')}
  if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
  paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}
  if(r.eligible&&!r.vip)action('VIP招待','vip')
