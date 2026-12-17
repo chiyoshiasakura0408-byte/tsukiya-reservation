@@ -1574,6 +1574,7 @@ def availability_check(
     private3_table=None,
     exclude_other_id=None,
     exclude_ids=(),
+    guest_calendar=None,
 ):
     if not seating_area:
         return (
@@ -1632,6 +1633,8 @@ def availability_check(
                 "カウンター回転を選択してください"
             )
 
+        if guest_calendar is not None:
+            return guest_calendar.counter(visit_at, party_size)
         params = [
             visit.date().isoformat(),
             counter_round,
@@ -1693,6 +1696,8 @@ def availability_check(
             return False, "個室③のテーブル席は2〜4名で利用できます"
         if private3_table is None and not public_party_allowed(seating_area, party_size) and not (allow_room_exception and seating_area == "PRIVATE3" and 2 <= party_size <= 3):
             return False, "この個室の利用人数の範囲外です"
+        if guest_calendar is not None:
+            return guest_calendar.room(seating_area, visit_at)
         if c.execute("SELECT 1 FROM seat_blocks WHERE visit_date=? AND time_text=? AND seating_area=?", (visit.date().isoformat(), visit.strftime('%H:%M'), seating_area)).fetchone():
             return False, "この個室はブロックされています"
         end = (

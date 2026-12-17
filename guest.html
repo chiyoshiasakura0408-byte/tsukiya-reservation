@@ -225,10 +225,27 @@ async function enter(v,i,message=''){
   window.scrollTo(0,0);return
  }
  assign(v);page=i??(s.book?1:0);stage='';msg=message;d=null;guestDraft=dislike=allergy='';party=2;inventory={};month=step=0;clock="";seat=-1;party=0
+ calendarError=v.calendarError||''
+ if(page===0&&v.opening){
+  inventory=unpack(v.opening.packed)
+  sold=v.opening.sold
+  month=first(Date.parse(Object.keys(inventory)[0])/day)
+ }
  render();window.scrollTo(0,0)
- if(page===0&&s.books.length<s.limit&&!suspended())await stock()
+ if(page===0&&!month&&!calendarError&&s.books.length<s.limit&&!suspended())await stock()
 }
-let sold={}
+let sold={},calendarError=''
+function unpack(packed){
+ const calendar={}
+ for(const [ds,slots] of Object.entries(packed)){
+  calendar[ds]={}
+  for(const [time,[course,price,counts]] of Object.entries(slots)){
+   const options=calendar[ds][time]={}
+   for(const [n,mask] of Object.entries(counts))options[n]={course,price,areas:[!!(mask&1),!!(mask&2)]}
+  }
+ }
+ return calendar
+}
 const fullText='満席の為ご案内できません'
 async function stock(){const result=await request('calendar',{withStatus:true});if(result){inventory=result.calendar||result;sold=result.sold||{};month=first(Date.parse(Object.keys(result)[0])/day);render()}}
 const landing=()=>({'#new':0,'#check':1,'#profile':2}[location.hash])
@@ -242,6 +259,7 @@ function flow(){
  let h='<div class="progress">'+['Date','Venue','Time','Guests','Review'].map((n,i)=>btn((i<step?'✓ ':(i+1)+'. ')+n,'move('+i+')',i===step?'now':i<step?'done':'',i>=step)).join('')+'</div>'
  let back=()=>btn('戻る','move('+(step-1)+')','wide')
  if(!step){
+  if(calendarError)return h+bot(safeName(calendarError))+btn('再読み込み','jump(0)','wide')
   if(!month)return h+'<p>空席を確認しています…</p>'
   let dt=new Date(month*day),start=Date.parse(Object.keys(inventory)[0])/day,end=start+s.days
   let anyFull=false,anyOpen=false
@@ -276,7 +294,7 @@ function flow(){
 
 
 
-function jump(i){guard(async()=>enter(await request('state'),i))}
+function jump(i){guard(async()=>enter(await request('state',{opening:i===0}),i))}
 function mutate(a,x,i,m){guard(async()=>enter(await request(a,x),i,m))}
 function book(){guard(async()=>{
  const b=draftBooking()
@@ -284,7 +302,7 @@ function book(){guard(async()=>{
  try{result=await request('book',{party,clock,seat,day:iso(d),name:guestDraft,dislike,allergy,amount:b.amount,agree:true})}
  catch(e){
   if(e.message!==fullText)throw e
-  await enter(await request('state'),0,fullText+'。別の日程・店舗・時間をお選びください。')
+  await enter(await request('state',{opening:true}),0,fullText+'。別の日程・店舗・時間をお選びください。')
   return
  }
  await enter(result,1,'ご予約を承りました。')
@@ -325,6 +343,6 @@ if(page===0&&d&&step===3&&s.books.length<s.limit&&!blocked)document.getElementBy
 if(page>=2)document.getElementById('alias').textContent=member.nickname
 if(page===2)bindMember()}
 
-if(instagram)location.replace("/guest/apply");else if(invite)login();else guard(async()=>enter(await request('state'),landing()))
+if(instagram)location.replace("/guest/apply");else if(invite)login();else guard(async()=>enter(await request('state',{opening:!landing()}),landing()))
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()})
 </script></html>

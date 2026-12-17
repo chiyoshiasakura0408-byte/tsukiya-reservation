@@ -153,14 +153,61 @@ def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
     return v
 TIMES=('18:00','20:30')
-def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None):
+class CalendarSeats:
+    """One read snapshot per calendar. Never used to accept a booking."""
+    def __init__(self,app,c,start,days,exempt):
+        from bisect import bisect_left, bisect_right
+        from collections import defaultdict
+        self.start=start
+        self.limit=set()
+        self.blocks=set()
+        self.used=defaultdict(int)
+        self.busy=set()
+        self.capacity=app.COUNTER_CAPACITY
+        lo=start.isoformat()
+        hi=(start+timedelta(days=days)).isoformat()
+        if not exempt:
+            self.limit={r[0] for r in c.execute("""SELECT substr(r.visit_at,1,10) FROM gc_booking b
+                JOIN reservations r ON b.rid=r.id WHERE b.quota_exempt=0
+                AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')
+                AND substr(r.visit_at,1,10) BETWEEN ? AND ? GROUP BY 1 HAVING COUNT(*)>=2""",(lo,hi))}
+        active=app.ACTIVE_STATUSES
+        for ds,rnd,through,n in c.execute("""SELECT substr(visit_at,1,10),counter_round,vip_through,
+              SUM(CASE WHEN counter_charter=1 THEN 8 ELSE party_size END) FROM reservations
+              WHERE seating_area='COUNTER' AND status IN (?,?,?,?) AND substr(visit_at,1,10) BETWEEN ? AND ?
+              GROUP BY 1,2,3""",(*active,lo,hi)):
+            for i,t in enumerate(TIMES,1):
+                if through==1 or rnd==i:self.used[ds+'T'+t]+=n or 0
+        for ds,t,room,n in c.execute("""SELECT visit_date,time_text,seating_area,COUNT(DISTINCT seat_number)
+              FROM seat_blocks WHERE visit_date BETWEEN ? AND ? GROUP BY 1,2,3""",(lo,hi)):
+            if room=='COUNTER':self.used[ds+'T'+t]+=n
+            else:self.blocks.add((room,ds+'T'+t))
+        slots=[datetime.fromisoformat((start+timedelta(days=i)).isoformat()+'T'+t)
+               for i in range(1,days+1) for t in TIMES]
+        duration=timedelta(minutes=150)
+        for row in c.execute("""SELECT seating_area,visit_at,duration_minutes,vip_through FROM reservations
+              WHERE seating_area IN (?,?,?) AND status IN (?,?,?,?) AND substr(visit_at,1,10)<=?""",(*app.ROOMS,*active,hi)):
+            begin,minutes=app.private_reservation_window(row)
+            end=begin+timedelta(minutes=minutes)
+            if end<=slots[0]:continue
+            for at in slots[bisect_right(slots,begin-duration):bisect_left(slots,end)]:
+                self.busy.add((row['seating_area'],at.isoformat(timespec='minutes')))
+
+    def counter(self,at,n):
+        remain=self.capacity-self.used[at]
+        return (True,'') if n<=remain else (False,f'カウンター残り{max(0,remain)}席です')
+
+    def room(self,room,at):
+        return (False,'この個室は同時間帯に予約があります') if (room,at) in self.busy else (True,'')
+
+def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None,snapshot=None):
     check(clock in TIMES)
     rnd=1 if clock=='18:00' else 2
-    today=now().date()
+    today=snapshot.start if snapshot else now().date()
     if not today<day<=today+timedelta(days=days) or not app.staff_slot_allowed(day,clock):return None
     ds=day.isoformat()
     if not exempt and (day-today).days>5:
-        used=get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
+        used=2*int(ds in snapshot.limit) if snapshot else get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
           WHERE b.quota_exempt=0 AND substr(r.visit_at,1,10)=? AND r.status IN ('CONFIRMED','PENDING','INVOICED','ERROR')""",ds)[0]
         if used>=2:return None
     course,price=app.bookable_course(day)
@@ -168,8 +215,13 @@ def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None):
     for room in ('COUNTER',*app.ROOMS):
         idx=int(room!='COUNTER')
         if candidates[idx] or not app.web_party_allowed(day,room,n):continue
-        if idx and get(c,"SELECT 1 FROM seat_blocks WHERE visit_date=? AND seating_area=? AND time_text=?",ds,room,clock):continue
-        result=app.availability_check(c,room,ds+'T'+clock,n,None if idx else rnd,150)
+        at=ds+'T'+clock
+        if snapshot:
+            if idx and (room,at) in snapshot.blocks:continue
+            result=app.availability_check(c,room,at,n,None if idx else rnd,150,guest_calendar=snapshot)
+        else:
+            if idx and get(c,"SELECT 1 FROM seat_blocks WHERE visit_date=? AND seating_area=? AND time_text=?",ds,room,clock):continue
+            result=app.availability_check(c,room,at,n,None if idx else rnd,150)
         if result[0]:
             candidates[idx]=room
         elif full is not None:
@@ -276,7 +328,23 @@ def operate(app,c,p,x,a,admin,via_line=False):
             check(r and r['id']==x.get('rid'),'登録済みか予約が変更されました。')
             settle(c,app,m,r,a,x)
         return {'ok':True}
-    if a=='state':return info(c,p)
+    if a=='state':
+        result=info(c,p)
+        st=result.get('state')
+        if (x.get('opening') is True and st and not result.get('welcome') and not st['noShow']
+                and st['count']<2 and len(st['books'])<st['limit']):
+            try:
+                data=operate(app,c,p,{'withStatus':True},'calendar',False)
+                packed={}
+                for ds,slots in data['calendar'].items():
+                    packed[ds]={}
+                    for clock,counts in slots.items():
+                        sample=next(iter(counts.values()))
+                        packed[ds][clock]=[sample['course'],sample['price'],{n:int(v['areas'][0])+2*int(v['areas'][1]) for n,v in counts.items()}]
+                result['opening']={'packed':packed,'sold':data['sold']}
+            except ValueError as exc:
+                result['calendarError']=str(exc)
+        return result
     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
     if a=='register':
         check(not m and x.get('agree') is True)
@@ -329,13 +397,14 @@ def operate(app,c,p,x,a,admin,via_line=False):
             start=now().date()
             out={}
             sold={}
+            snapshot=CalendarSeats(app,c,start,days,exempt) if hasattr(app,'private_reservation_window') and len(app.ROOMS)==3 and start>=date(2026,11,1) else None
             for i in range(days+1):
                 day=start+timedelta(days=i)
                 slots={}
                 full=set()
                 for clock in (() if day.isoformat() in taken else TIMES):
                     for n in range(2,9):
-                        v=stock(app,c,day,n,clock,days,exempt,full)
+                        v=stock(app,c,day,n,clock,days,exempt,full,snapshot)
                         if v is None:break
                         if any(v['areas']):
                             slots.setdefault(clock,{})[n]=dict(v,areas=list(map(bool,v['areas'])))
