@@ -75,6 +75,7 @@ def deliver(app):
             c.execute('DELETE FROM gline_state WHERE expires<?',(t,))
             c.execute('DELETE FROM gline_queue WHERE expiry<?',(t,))
         if not ready(c):return
+        ensure_guest_menu(c)
         for row in c.execute('SELECT * FROM gline_queue WHERE next<=? LIMIT 20',(t,)).fetchall():
             key=row['id']
             valid=gc.get(c,'SELECT 1 FROM gc_member WHERE guest_uid=?',row['uid'])
@@ -205,7 +206,7 @@ def handle(app,c,u,e,jobs):
     if cmd=='profile':
         i=rank(m)
         remaining=f"\nあと{gc.RANKS[i+1]-m['credit']//gc.UNIT}回のご来店でランクアップします。" if i<4 else ''
-        return send(f"{RANK[i]}　{m['nickname']}様\n在籍店舗　{m['shop']}\n携帯番号　下4桁 {p[-4:]}\nご紹介者　{m['referrer'] or 'なし'}\n来店 {m['visits']}回　直前取消 {m['late']}回　無断 {m['absent']}回"+remaining+('\n利用停止中' if gc.blocked(m) else '')+('\nVIP会員' if m['vip']==2 else ''),[('在籍店舗を変更','shop'),('源氏名を変更','nickname')]+([('VIP招待を受ける','accept')] if m['vip']==1 else [])+[HOME])
+        return send(f"{RANK[i]}　{m['nickname']}様\n在籍店舗　{m['shop']}\n携帯番号　下4桁 {p[-4:]}\nご紹介者　{m['referrer'] or 'なし'}\n来店 {m['visits']}回　直前取消 {m['late']}回　無断 {m['absent']}回"+remaining+('\n利用停止中' if gc.blocked(m) else '')+('\nVIP会員' if m['vip']==2 else ''),[('登録URLを紹介','invite'),('在籍店舗を変更','shop'),('源氏名を変更','nickname')]+([('VIP招待を受ける','accept')] if m['vip']==1 else [])+[HOME])
     if cmd=='accept':
         gc.operate(app,c,p,{},'accept',False)
         return send('VIP会員に登録しました。',MENU)
@@ -269,7 +270,12 @@ def respond(app,u,reply,msg,jobs):
             if not app.send_sms(p,body='西天満つきや 同伴予約専用 '+pin+'（5分間有効）。専用ボット以外に教えないでください。').get('sid'):raise ValueError()
         except Exception:
             msg=message('SMSを送信できませんでした。時間をおいてお試しください。',[('再認証','begin')])
-    try:api('message/reply',dict(replyToken=reply,messages=[msg]))
+    try:
+        styled=presentation(msg)
+        try:api('message/reply',dict(replyToken=reply,messages=[styled]))
+        except urllib.error.HTTPError as exc:
+            if exc.code!=400 or styled is msg:raise
+            api('message/reply',dict(replyToken=reply,messages=[msg]))
     except Exception as exc:logging.warning('guest LINE reply: %s',type(exc).__name__)
 
 def webhook(h,app):
@@ -308,3 +314,55 @@ def webhook(h,app):
     except Exception as exc:
         logging.error('guest webhook: %s',type(exc).__name__)
         return h.send_json({},503)
+
+def presentation(msg):
+    if not msg.get('text','').startswith('西天満つきや｜同伴予約\n初めて'):return msg
+    items=msg['quickReply']['items']
+    body=[dict(type='text',text='西天満つきや',size='sm',color='#D8D2C6',align='center'),
+          dict(type='text',text='同伴予約',size='xxl',weight='bold',align='center',color='#F5F0E4'),
+          dict(type='separator',color='#756F63',margin='lg'),
+          dict(type='text',text='まいどおおきに。\n初回のみ、SMSでご本人確認をお願いします。Webでご登録済みの方は、会員情報を引き継げます。',wrap=True,size='md',color='#F5F0E4',margin='lg')]
+    for item in items:
+        a=item['action']
+        body.append(dict(type='box',layout='vertical',action=a,cornerRadius='md',borderWidth='1px',borderColor='#D8D2C6',paddingAll='14px',margin='lg',contents=[dict(type='text',text=a['label'],align='center',color='#F5F0E4',weight='bold')]))
+    return dict(type='flex',altText='西天満つきや｜同伴予約　初回のご登録・本人確認',contents=dict(type='bubble',size='mega',body=dict(type='box',layout='vertical',spacing='sm',paddingAll='22px',backgroundColor='#0B0B09',contents=body)))
+
+_menu_next=0
+def ensure_guest_menu(c):
+    global _menu_next
+    if time.time()<_menu_next:return
+    _menu_next=time.time()+300
+    try:
+        from pathlib import Path
+        key='guest-menu-v1'
+        if gc.get(c,'SELECT 1 FROM gline_settings WHERE k=?',key):
+            _menu_next=float('inf')
+            return
+        if identity().get('basicId')!='@842vtfkc':return
+        image=(Path(__file__).parent/'public/images/guest-menu.jpg').read_bytes()
+        name='tsukiya-guest-'+hashlib.sha256(image).hexdigest()[:12]
+        areas=[dict(bounds=dict(x=x,y=y,width=w,height=h),action=post(label,cmd))
+               for x,y,w,h,label,cmd in [(0,124,768,544,'ご予約','new'),(768,124,768,544,'予約確認','check'),(0,668,1536,356,'会員情報・ご紹介','profile')]]
+        spec=dict(size=dict(width=1536,height=1024),selected=True,name=name,chatBarText='ご案内メニュー',areas=areas)
+        api('richmenu/validate',spec)
+        existing=next((v for v in api('richmenu/list')['richmenus'] if v['name']==name),None)
+        rid=(existing or api('richmenu',spec))['richMenuId']
+        def content(data=None):
+            req=urllib.request.Request('https://api-data.line.me/v2/bot/richmenu/'+rid+'/content',data=data,headers={'Authorization':'Bearer '+secret('ACCESS_TOKEN'),'Content-Type':'image/jpeg'})
+            with urllib.request.urlopen(req,timeout=15) as resp:return resp.read()
+        uploaded=None
+        if existing:
+            try:uploaded=content()
+            except urllib.error.HTTPError as exc:
+                if exc.code!=404:raise
+        if uploaded is None:
+            content(image)
+            uploaded=content()
+        if uploaded!=image or api('richmenu/'+rid)['areas']!=areas:raise ValueError('menu mismatch')
+        api('user/all/richmenu/'+rid,{})
+        if api('user/all/richmenu')['richMenuId']!=rid:raise ValueError('default mismatch')
+        with c:c.execute('INSERT OR REPLACE INTO gline_settings VALUES(?,?)',(key,rid))
+        _menu_next=float('inf')
+        print('guest menu installed and verified',flush=True)
+    except Exception as exc:
+        logging.error('guest menu setup: %s %s',type(exc).__name__,getattr(exc,'code',''))
