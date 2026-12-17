@@ -50,6 +50,23 @@ async function loadClub(){
  for(const r of v.rows){
  let box=document.createElement('div');box.style.cssText='border-top:1px solid #aaa;padding:12px 0;overflow-wrap:anywhere'
  box.textContent=r.shop+' '+r.nickname+'様・来店'+r.visits+'回'+(r.blocked?' 利用停止':'')+(r.vip===2?' VIP':r.vip?' VIP招待中':'')
+ function identity(){
+  if(!r.has_identity)return
+  const b=document.createElement('button'),out=document.createElement('div')
+  b.type='button';b.textContent='本人情報を確認';box.append(b,out)
+  let timer
+  function hide(){clearTimeout(timer);out.textContent='';b.textContent='本人情報を確認'}
+  b.onclick=async()=>{
+   if(out.textContent)return hide()
+   b.disabled=true
+   try{
+    const v=await api('identity',{mid:r.mid,joined:r.joined})
+    if(!box.isConnected||document.hidden)return
+    out.textContent='本名（自己申告） '+v.legal_name+' ／ '+v.kana+' ／ 同意日時 '+new Date(v.agreed*1000).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})
+    b.textContent='本人情報を閉じる';timer=setTimeout(hide,30000)
+   }catch(e){alert(e.message)}finally{b.disabled=false}
+  }
+ }
  let paid
  function action(label,key){const b=document.createElement('button');b.type='button';b.textContent=label;box.append(b)
  b.onclick=async()=>{const value=Number(paid?.value)
@@ -59,11 +76,14 @@ async function loadClub(){
   box.textContent=(r.approval==='pending'?'【承認待ち】':'【保留中】')+r.shop+' ／ '+r.nickname+'様　携帯末尾 '+r.tail+'　紹介者（自己申告） '+(r.referrer||'未記入')
   box.textContent+=path(r)
   if(r.area)box.textContent+=' ／ '+r.area+' ／ '+(r.instagram?'@'+r.instagram:'アカウント未記入')
+  identity()
   action(r.area?'承認して専用LINEをSMS案内':'利用を承認','approve')
   if(r.approval==='pending')action('保留','hold')
   area.append(box);continue
  }
  if(r.source)box.textContent+=path(r)
+ if(r.area)box.append(document.createTextNode(' ／ '+r.area))
+ identity()
  if(r.notice){box.append(document.createTextNode(' ／ 専用LINE案内SMS '+({sent:'送信受付済み',sending:'送信確認中',failed:'送信未確認'}[r.notice])));if(!r.blocked)action('専用LINE案内SMSを再送','resend')}
  if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
  paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}

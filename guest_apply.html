@@ -9,6 +9,8 @@ small,p,footer{color:#c8c2b7}small{font-weight:400}footer{text-align:center;font
 label{display:block;font-weight:600;margin:18px 0 0}input,button{width:100%;padding:14px 12px;margin-top:6px;font:16px system-ui;border:1px solid #534d44;border-radius:7px;background:#191816;color:inherit}
 button{background:#f4efe6;color:#141311;padding:16px;font-weight:600;margin-top:22px}button:disabled{opacity:.5}input:focus{outline:2px solid #cfb68d}input[type=checkbox]{width:21px;height:21px;vertical-align:middle;margin:0 6px 0 0}
 details{margin-top:24px;padding:14px 0;border-block:1px solid #48443d;font-size:14px}#error{color:#ffc4ad}#back{background:transparent;color:inherit;margin-top:12px}
+fieldset.district{margin:16px 0 0;padding:0;border:none;min-width:0}fieldset.district legend{font-weight:600;padding:0}fieldset.district label{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:48%;box-sizing:border-box;margin:6px 1% 4px;padding:12px 0;border:1px solid #655843;border-radius:6px}fieldset.district input[type=radio]{width:18px;height:18px;margin:0;accent-color:#d6be92}fieldset.district label:has(:checked){background:#342b1f;border-color:#cfb484}
+#enroll input[name=legal_name],#enroll input[name=kana]{display:block;width:100%;font-size:16px;padding:12px;margin:6px 0 12px}
 </style></head><body><main>
 <header>西天満つきや</header><div class="tag">GUEST APPLICATION</div>
 <h1>同伴予約の利用申請</h1>
@@ -16,8 +18,12 @@ details{margin-top:24px;padding:14px 0;border-block:1px solid #48443d;font-size:
 <p>ホステス様限定・店舗承認制です。申請内容を確認し、承認後にご登録の携帯番号へ専用LINEのご案内をSMSでお送りします。</p>
 <form id="profile">
 <label>在籍店舗名<input name="shop" required maxlength="40" placeholder="店舗名"></label>
-<label>在籍店舗の所在地・エリア<input name="area" required maxlength="60" placeholder="例　大阪・北新地"></label>
+<fieldset class="district"><legend>在籍エリア</legend><label><input type="radio" name="area" value="北新地" required>北新地</label><label><input type="radio" name="area" value="ミナミ" required>ミナミ</label></fieldset>
 <label>源氏名<input name="nickname" required maxlength="24"></label>
+<label>お名前（本名・フルネーム）<input name="legal_name" autocomplete="off" required maxlength="60" placeholder="例　山田 花子"></label>
+<label>フリガナ（全角カタカナ）<input name="kana" autocomplete="off" required pattern="[ァ-ヺー・ 　]+" title="全角カタカナでご入力ください" maxlength="80" placeholder="例　ヤマダ ハナコ"></label>
+<p>本名・フリガナはご本人確認とキャンセル料のご請求に使用します。通常の予約台帳や同伴者へのご案内には表示しません。訂正は店舗へご連絡ください。</p>
+<p>必要に応じて本人確認書類のご提示をお願いする場合がございます。ご予約名義にかかわらず、キャンセル料は登録会員様にご請求いたします。</p>
 <label>携帯電話番号<input name="mobile" type="tel" required maxlength="16" autocomplete="tel-national" placeholder="090-0000-0000"></label>
 <label>Instagramアカウント <small>任意</small><input name="instagram" maxlength="31" autocapitalize="none" pattern="@?[a-zA-Z0-9._]{1,30}" placeholder="@ユーザーネーム"></label>
 <label>ご紹介者名 <small>任意</small><input name="referrer" maxlength="40"></label>
@@ -49,6 +55,7 @@ async function post(action,fields,done){
 el('profile').onsubmit=e=>{
  e.preventDefault();data=Object.fromEntries(new FormData(e.target))
  for(const k of Object.keys(data))data[k]=data[k].trim()
+ if(!data.legal_name||!data.kana){el('error').textContent='本名とフリガナをご入力ください。';return}
  if(!data.shop||!data.nickname||!data.area){el('error').textContent='在籍店舗名・エリア・源氏名をご入力ください。';return}
  post('apply-sms',{mobile:data.mobile},v=>{
  challenge=v.challenge;el('entry').hidden=true;el('verify').hidden=false

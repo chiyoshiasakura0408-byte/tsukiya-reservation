@@ -42,6 +42,7 @@ def welcome_line(c,p):
 
 def schema(c):
     c.executescript("""
+    CREATE TABLE IF NOT EXISTS gc_identity(phone TEXT PRIMARY KEY,legal_name TEXT NOT NULL,kana TEXT NOT NULL,area TEXT NOT NULL,agreed REAL NOT NULL);
     CREATE TABLE IF NOT EXISTS gc_link(owner TEXT PRIMARY KEY,code TEXT UNIQUE NOT NULL);
     CREATE TABLE IF NOT EXISTS gc_origin(phone TEXT PRIMARY KEY,source TEXT NOT NULL,owner TEXT);
     CREATE TABLE IF NOT EXISTS gc_application(
@@ -235,15 +236,20 @@ def settle(c,app,m,r,action,x):
 
 def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
-        rows=c.execute("""SELECT o.source,ref.shop AS origin_shop,ref.nickname AS origin_name,ref.rowid AS origin_id,i.area,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
-        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN gc_origin o ON o.phone=m.phone LEFT JOIN gc_member ref ON ref.phone=o.owner LEFT JOIN
+        rows=c.execute("""SELECT o.source,ref.shop AS origin_shop,ref.nickname AS origin_name,ref.rowid AS origin_id,COALESCE(idn.area,i.area) AS area,idn.phone IS NOT NULL AS has_identity,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
+        m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_identity idn ON idn.phone=m.phone LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN gc_origin o ON o.phone=m.phone LEFT JOIN gc_member ref ON ref.phone=o.owner LEFT JOIN
         (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
          WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY m.approval='pending' DESC,r.visit_at IS NULL,r.visit_at,m.joined DESC""")
-        return {'rows':[{**{k:m[k] for k in ('source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+        return {'rows':[{**{k:m[k] for k in ('has_identity','source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
     if admin:
         m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
         check(m)
         p=m['phone']
+        if a=='identity':
+            check(m['joined']==x.get('joined'))
+            row=get(c,'SELECT legal_name,kana,agreed FROM gc_identity WHERE phone=?',p)
+            check(row,'本名未登録です。')
+            return dict(row)
         if a in ('approve','hold'):
             check(m['approval'] in ('pending','hold') and m['joined']==x.get('joined'),'申請状況が変わりました。更新してください。')
             c.execute('UPDATE gc_member SET approval=? WHERE phone=?',('approved' if a=='approve' else 'hold',p))
@@ -268,6 +274,13 @@ def operate(app,c,p,x,a,admin,via_line=False):
     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
     if a=='register':
         check(not m and x.get('agree') is True)
+        area=clean(x.get('area',''),60,False)
+        check(area in ('北新地','ミナミ'),'在籍エリアをお選びください。')
+        name=clean(x.get('legal_name',''),60,False)
+        kana=clean(x.get('kana',''),80,False)
+        check(sum(ch.isalpha() for ch in name)>=2,'本名をフルネームでご入力ください。')
+        check(re.fullmatch(r'[ァ-ヺー・ 　]+',kana) and len(re.findall('[ァ-ヺ]',kana))>=2,'フリガナは全角カタカナでご入力ください。')
+        c.execute('INSERT INTO gc_identity VALUES(?,?,?,?,?)',(p,name,kana,area,time.time()))
         c.execute('INSERT INTO gc_member(phone,shop,nickname,referrer,joined,approval) VALUES(?,?,?,?,?,?)',
           (p,clean(x.get('shop'),40),clean(x.get('nickname'),24),clean(x.get('referrer',''),40,False),time.time(),'pending'))
         return info(c,p)

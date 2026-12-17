@@ -213,6 +213,16 @@ def handle(app,c,u,e,jobs):
         return None if e.get('type')=='unfollow' else message('LINE連携と予約通知を停止しました。ご予約は維持されます。')
     def waiting():
         return send('利用申請を受け付けました。店舗の承認後にご利用いただけます。下のボタンで状況をご確認ください。',[('承認状況を確認','home')])
+    if e.get('type')=='follow' and (not m or m['approval']!='approved'):
+        save(c,u,{})
+        return dict(type='text',text="""西天満つきや｜同伴予約専用窓口
+
+あんただれ？
+
+当サービスはホステス様限定の招待・承認制となっております。
+
+ご利用には、当店からのご招待または既存会員様からの専用紹介URLが必要となります。""",
+                    quickReply=dict(items=[dict(type='action',action=post('承認済みの方の本人確認','begin'))]))
     if m and m['approval']!='approved':return waiting()
     if text.startswith('同伴予約連携 '):
         row=gc.lookup(c,'dedicated',text.split()[-1])
