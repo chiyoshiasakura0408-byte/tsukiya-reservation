@@ -55,7 +55,7 @@ def uri(label,url):return dict(type='uri',label=label,uri=url)
 def share(label,body):return uri(label,'https://line.me/R/share?text='+urllib.parse.quote(body,safe=''))
 def message(text,choices=()):
     obj=dict(type='text',text=text[:4900])
-    if choices:
+    if choices and choices != MENU and choices != (HOME,) and choices != [HOME]:
         obj['quickReply']=dict(items=[dict(type='action',action=post(*x) if isinstance(x,tuple) else x) for x in choices[:13]])
     return obj
 def place(seat):
@@ -164,6 +164,8 @@ def handle(app,c,u,e,jobs):
         attach(c,u,row['value'])
         c.execute('DELETE FROM gc_token WHERE id=?',(row['id'],))
         return send('LINE連携が完了しました。',MENU)
+    if not m and text in ('登録','登録・本人確認','紹介する'):
+        cmd='invite' if text=='紹介する' else 'begin'
     if cmd=='invite':return send('ご紹介用の共通URLです。ご本人のLINEで「同伴予約」と送信してください。\n'+BOT,[share('LINEで紹介する','西天満つきや｜同伴予約\n'+BOT),HOME])
     if not m:
         if cmd=='begin':
@@ -199,9 +201,10 @@ def handle(app,c,u,e,jobs):
             gc.operate(app,c,s['phone'],dict(s,agree=True),'register',False)
             attach(c,u,s['phone'])
             return send('ご登録ありがとうございます。\n細客様、まいどおおきに。',MENU)
-        return send('西天満つきや｜同伴予約\n初めての方も、Webで登録済みの方も、初回のみSMSでご本人確認をお願いします。',[('登録・本人確認','begin'),('紹介する','invite')])
+        save(c,u,{})
+        return welcome_card()
     if cmd=='home':
-        return send(RANK[rank(m)]+'様、まいどおおきに。\nご希望の操作をお選びください。',MENU)
+        return send(RANK[rank(m)]+'様、まいどおおきに。\n下の「ご案内メニュー」からお選びください。',MENU)
     if cmd=='check':return show()
     if cmd=='profile':
         i=rank(m)
@@ -261,7 +264,7 @@ def handle(app,c,u,e,jobs):
     if step=='confirm' and cmd=='book:'+s['nonce']:
         result=gc.operate(app,c,p,dict(s['draft'],agree=True),'book',False,via_line=True)
         return show('ご予約を承りました。\n')
-    return send('ご希望の操作をお選びください。',MENU)
+    return send('下の「ご案内メニュー」からお選びください。',MENU)
 
 def respond(app,u,reply,msg,jobs):
     if jobs:
@@ -271,10 +274,10 @@ def respond(app,u,reply,msg,jobs):
         except Exception:
             msg=message('SMSを送信できませんでした。時間をおいてお試しください。',[('再認証','begin')])
     try:
-        styled=presentation(msg)
-        try:api('message/reply',dict(replyToken=reply,messages=[styled]))
+        try:api('message/reply',dict(replyToken=reply,messages=[msg]))
         except urllib.error.HTTPError as exc:
-            if exc.code!=400 or styled is msg:raise
+            if exc.code!=400 or msg.get('type')!='flex':raise
+            msg=message('初回の本人確認は「登録」、ご紹介は「紹介する」と入力してください。')
             api('message/reply',dict(replyToken=reply,messages=[msg]))
     except Exception as exc:logging.warning('guest LINE reply: %s',type(exc).__name__)
 
@@ -315,16 +318,13 @@ def webhook(h,app):
         logging.error('guest webhook: %s',type(exc).__name__)
         return h.send_json({},503)
 
-def presentation(msg):
-    if not msg.get('text','').startswith('西天満つきや｜同伴予約\n初めて'):return msg
-    items=msg['quickReply']['items']
+def welcome_card():
     body=[dict(type='text',text='西天満つきや',size='sm',color='#D8D2C6',align='center'),
           dict(type='text',text='同伴予約',size='xxl',weight='bold',align='center',color='#F5F0E4'),
           dict(type='separator',color='#756F63',margin='lg'),
           dict(type='text',text='まいどおおきに。\n初回のみ、SMSでご本人確認をお願いします。Webでご登録済みの方は、会員情報を引き継げます。',wrap=True,size='md',color='#F5F0E4',margin='lg')]
-    for item in items:
-        a=item['action']
-        body.append(dict(type='box',layout='vertical',action=a,cornerRadius='md',borderWidth='1px',borderColor='#D8D2C6',paddingAll='14px',margin='lg',contents=[dict(type='text',text=a['label'],align='center',color='#F5F0E4',weight='bold')]))
+    body.append(dict(type='button',style='primary',color='#554D3F',margin='xl',action=post('登録・本人確認','begin')))
+    body.append(dict(type='button',style='link',color='#F5F0E4',height='sm',action=post('紹介する','invite')))
     return dict(type='flex',altText='西天満つきや｜同伴予約　初回のご登録・本人確認',contents=dict(type='bubble',size='mega',body=dict(type='box',layout='vertical',spacing='sm',paddingAll='22px',backgroundColor='#0B0B09',contents=body)))
 
 _menu_next=0
