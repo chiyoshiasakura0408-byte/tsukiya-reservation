@@ -55,9 +55,10 @@ const unit=132000,people=b=>b.party||2,total=b=>b.amount
 const partyField=()=>'<label class="guest">ご利用人数<select style="width:100%;font-size:16px;padding:12px;border-radius:9px;background:white" onchange="guard(()=>stock(Number(this.value)))">'+[2,3,4,5,6,7,8].map(n=>'<option value="'+n+'" '+(n===party?'selected':'')+'>'+n+'名様</option>').join('')+'</select></label>'
 let guestDraft=''
 const smoking=['禁煙','喫煙可']
-const draftBooking=()=>({d,clock,seat,party,amount:times()[clock][party].price*party,course:times()[clock][party].course,created:Date.now(),dislike:dislike.trim(),allergy:allergy.trim(),companionNamed:!!guestDraft.trim(),reservedFor:guestDraft.trim()||member.nickname})
+const draftBooking=()=>({d,clock,seat,party,shared:seat===1&&!!times()[clock][party].table,amount:times()[clock][party].price*party,course:times()[clock][party].course,created:Date.now(),dislike:dislike.trim(),allergy:allergy.trim(),companionNamed:!!guestDraft.trim(),reservedFor:guestDraft.trim()||member.nickname})
 const safeName=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
-function summary(b){return '<strong>'+date(b.d)+' '+(b.clock||'18:00')+'</strong><br>'+seats[b.seat]+'（'+smoking[b.seat]+'）　'+people(b)+'名様<br><span style="overflow-wrap:anywhere">ご予約名　'+safeName((b.reservedFor||member.nickname).replace(/様$/,''))+' 様</span><hr>'+safeName(b.course)+'<br>合計 '+total(b).toLocaleString('ja-JP')+'円（税込）・当日精算'+food(b)}
+const tableName=b=>'別邸 テーブル席'+(b.table?'AB'[b.table-1]:'')+'（禁煙・同室にもう1卓ございます）'
+function summary(b){return '<strong>'+date(b.d)+' '+(b.clock||'18:00')+'</strong><br>'+(b.table||b.shared?tableName(b):seats[b.seat]+'（'+smoking[b.seat]+'）')+'　'+people(b)+'名様<br><span style="overflow-wrap:anywhere">ご予約名　'+safeName((b.reservedFor||member.nickname).replace(/様$/,''))+' 様</span><hr>'+safeName(b.course)+'<br>合計 '+total(b).toLocaleString('ja-JP')+'円（税込）・当日精算'+food(b)}
 const timing='＊お料理は一斉スタートです、来店お時間は厳守いただきます様お願いいたします。'
 const early='早めにお着きの際は店内にて待機いただけます。'
 const notice=()=>'<div class="notice">'+timing+'<br>'+early+'</div>'
@@ -89,7 +90,7 @@ return '<a class="calendar" download="tsukiya.ics" href="data:text/calendar;char
 function directions(b){
 let name='西天満つきや '+(b.seat?'別邸':'本店'),street='西天満'+(b.seat?'3-8-7':'3-10-4'),addr='大阪市北区'+street,url='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(addr)
 const guest=b.companionNamed===true?b.reservedFor?.trim():''
-const message=[name+'（'+smoking[b.seat]+'）',new Date(b.d*day).getUTCFullYear()+'年'+date(b.d)+' '+(b.clock||'18:00')+'　'+people(b)+'名様',...(guest?['',guest+(guest.endsWith('様')?'':'様')+'のお名前でご予約を承っております。']:[]),'',addr,url,'','公式ホームページ',homepage,'',timing,early].join(String.fromCharCode(10))
+const message=[b.table?'西天満つきや '+tableName(b):name+'（'+smoking[b.seat]+'）',new Date(b.d*day).getUTCFullYear()+'年'+date(b.d)+' '+(b.clock||'18:00')+'　'+people(b)+'名様',...(guest?['',guest+(guest.endsWith('様')?'':'様')+'のお名前でご予約を承っております。']:[]),'',addr,url,'','公式ホームページ',homepage,'',timing,early].join(String.fromCharCode(10))
 return notice(b.seat)+'<hr><b>'+name+'</b><div class="address"><span>'+addr+'</span><a class="map" target="_blank" rel="noopener" href="'+url+'">マップを開く ↗</a></div><button class="go" data-place="'+addr+' '+name+'" onclick="copyPlace(this)">行き先をコピー</button><div role="status"></div><button class="go share" onclick="this.nextElementSibling.showModal()">同伴者にお店の情報を送る</button><dialog aria-label="送信内容の確認"><h2>送信内容の確認</h2><textarea aria-label="共有する文章" readonly>'+safeName(message)+'</textarea><p>共有先でLINEなどを選び、宛先をご確認ください。料金や会員情報は含まれません。</p>'+(navigator.share?'<button class="go" onclick="shareInfo(this)">共有先を選ぶ</button>':'<p>下のボタンで全文をコピーし、LINEなどに貼り付けてください。</p>')+'<button class="wide" onclick="copyInfo(this)">案内文をコピー</button><div role="status"></div><button class="wide" onclick="this.parentElement.close()">閉じる</button></dialog>'
 }
 async function shareInfo(button){
@@ -241,7 +242,7 @@ function unpack(packed){
   calendar[ds]={}
   for(const [time,[course,price,counts]] of Object.entries(slots)){
    const options=calendar[ds][time]={}
-   for(const [n,mask] of Object.entries(counts))options[n]={course,price,areas:[!!(mask&1),!!(mask&2)]}
+   for(const [n,mask] of Object.entries(counts))options[n]={course,price,table:!!(mask&4),areas:[!!(mask&1),!!(mask&2)]}
   }
  }
  return calendar
@@ -255,6 +256,12 @@ function nextMonth(x){return first(x+32)}
 function move(k){step=k;render();window.scrollTo(0,0)}
 const times=()=>inventory[iso(d)]||{}
 const hasSeat=(t,i)=>Object.values(t).some(v=>v.areas[i])
+const tableText='別邸の個室③をテーブルA・Bに分けてご案内します。各卓2〜4名様、禁煙です。同じお部屋にもう1卓あり、個室ではございません。'
+function roomHint(t){
+ const entries=Object.entries(t).filter(([n,v])=>v.areas[1])
+ if(entries.some(([n,v])=>v.table))return tableText
+ return entries.length&&entries.every(([n])=>Number(n)>=4)?'別邸は個室③のみ空きがございます。4名様以上でご利用いただけます。':''
+}
 function flow(){
  let h='<div class="progress">'+['Date','Venue','Time','Guests','Review'].map((n,i)=>btn((i<step?'✓ ':(i+1)+'. ')+n,'move('+i+')',i===step?'now':i<step?'done':'',i>=step)).join('')+'</div>'
  let back=()=>btn('戻る','move('+(step-1)+')','wide')
@@ -276,20 +283,24 @@ function flow(){
   }
   return h+'<h2>'+(anyFull&&!anyOpen?fullText:'ご希望日をお選びください')+'</h2><p>'+greeting()+s.days+'日先までの空席をご案内します。<br>ご予約はご来店前日の24時まで承ります。<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','month=first(month-1);d=null;render()','',month<=first(start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','month=nextMonth(month);d=null;render()','',month>=first(end))+'</div><div class="days">'+cells+'</div>'+(anyFull&&anyOpen?'<p class="fullNote">満席の日程　｜　'+fullText+'</p>':'')+(anyFull&&!anyOpen?'':go('店舗を選ぶ','move(1)',!d))
  }
- h+='<p class="trail">'+[date(d),step>1?seats[seat]:'',step>2?clock:'',step>3?party+'名様':''].filter(Boolean).join('　')+'</p>'
+ const notes=Object.entries(times()).filter(([,v])=>hasSeat(v,1)).map(([k,v])=>[k,roomHint(v)])
+ const sharedDay=notes.some(([,v])=>v===tableText)
+ const annex=sharedDay?(notes.every(([,v])=>v===tableText)?'別邸 テーブル席':'別邸 個室・テーブル席'):'別邸 個室'
+ const hint=notes.map(([k,v])=>v?'<p>'+k+'　'+v+'</p>':'').join('')
+ h+='<p class="trail">'+[date(d),step>1?(seat?annex:seats[0]):'',step>2?clock:'',step>3?party+'名様':''].filter(Boolean).join('　')+'</p>'
  if(step===1){
   const open=seats.map((_,i)=>Object.values(times()).some(t=>hasSeat(t,i)))
   const full=sold[iso(d)]||[]
   const buttons=seats.map((v,i)=>{
    if(!open[i]&&full.includes(i))return btn(v+'<small>'+fullText+'</small>','','wide sold',true)
-   return btn(v+'　'+(open[i]?smoking[i]:'受付対象外'),'seat='+i+';party=0;clock=String();render()',seat===i&&open[i]?'wide pick':'wide',!open[i])
+   return btn(i&&sharedDay?annex+(notes.every(([,v])=>v===tableText)?'　禁煙':''):v+'　'+(open[i]?smoking[i]:'受付対象外'),'seat='+i+';party=0;clock=String();render()',seat===i&&open[i]?'wide pick':'wide',!open[i])
   }).join('')
   if(!open.some(Boolean))return h+'<h2>'+(full.length?fullText:'受付対象外です')+'</h2>'+back()
-  return h+'<h2>店舗をお選びください</h2>'+buttons+(open[seat]?notice():'')+go('時間を選ぶ','move(2)',!open[seat])+back()
+  return h+'<h2>店舗をお選びください</h2>'+buttons+hint+(open[seat]?notice():'')+go('時間を選ぶ','move(2)',!open[seat])+back()
  }
- if(step===2)return h+'<h2>ご来店時間をお選びください</h2>'+Object.entries(times()).filter(([k,v])=>hasSeat(v,seat)).map(([k])=>btn(k,'clock=&quot;'+k+'&quot;;party=0;render()',clock===k?'wide pick':'wide')).join('')+go('人数を選ぶ','move(3)',!clock)+back()
- if(step===3)return h+'<h2>ご利用人数・ご要望</h2><div class="counts">'+Object.entries(times()[clock]).filter(([n,v])=>v.areas[seat]).map(([n])=>btn(n+'名','party='+n+';render()',party==n?'pick':'')).join('')+'</div>'+'<label class="guest">同伴の方のお名前 <span>任意</span><input id="guestName" autocomplete="off" maxlength="48" placeholder="例　山田 太郎" oninput="guestDraft=this.value"></label><p>ご入力いただいたお名前でご予約を承ります。ご入力のお名前は共有案内にも記載されます。空欄の場合は、ご登録の源氏名で承り、共有案内にはお名前を記載しません。</p>'+foodFields+go('予約内容を確認','move(4)',!party)+back()
- return h+'<h2>ご予約内容の確認</h2>'+card(summary(draftBooking())+notice()+'<p>'+policy+'<br>キャンセルごとに1段階、無断キャンセルの場合は最下位までランクが下がります。</p>')+go('規定に同意して予約を確定','book()')+back()
+ if(step===2)return h+'<h2>ご来店時間をお選びください</h2>'+(seat?hint:'')+Object.entries(times()).filter(([k,v])=>hasSeat(v,seat)).map(([k])=>btn(k,'clock=&quot;'+k+'&quot;;party=0;render()',clock===k?'wide pick':'wide')).join('')+go('人数を選ぶ','move(3)',!clock)+back()
+ if(step===3)return h+'<h2>ご利用人数・ご要望</h2>'+(seat&&roomHint(times()[clock])?'<p>'+roomHint(times()[clock])+'</p>':'')+'<div class="counts">'+Object.entries(times()[clock]).filter(([n,v])=>v.areas[seat]).map(([n])=>btn(n+'名','party='+n+';render()',party==n?'pick':'')).join('')+'</div>'+'<label class="guest">同伴の方のお名前 <span>任意</span><input id="guestName" autocomplete="off" maxlength="48" placeholder="例　山田 太郎" oninput="guestDraft=this.value"></label><p>ご入力いただいたお名前でご予約を承ります。ご入力のお名前は共有案内にも記載されます。空欄の場合は、ご登録の源氏名で承り、共有案内にはお名前を記載しません。</p>'+foodFields+go('予約内容を確認','move(4)',!party)+back()
+ return h+'<h2>ご予約内容の確認</h2>'+card(summary(draftBooking())+(draftBooking().shared?'<p>'+tableText+'</p>':'')+notice()+'<p>'+policy+'<br>キャンセルごとに1段階、無断キャンセルの場合は最下位までランクが下がります。</p>')+go('規定に同意して予約を確定','book()')+back()
 }
 
 
@@ -299,8 +310,9 @@ function mutate(a,x,i,m){guard(async()=>enter(await request(a,x),i,m))}
 function book(){guard(async()=>{
  const b=draftBooking()
  let result
- try{result=await request('book',{party,clock,seat,day:iso(d),name:guestDraft,dislike,allergy,amount:b.amount,agree:true})}
+ try{result=await request('book',{party,clock,seat,shared:b.shared,day:iso(d),name:guestDraft,dislike,allergy,amount:b.amount,agree:true})}
  catch(e){
+  if(e.message.startsWith('お席の種類が変わりました'))return enter(await request('state',{opening:true}),0,e.message)
   if(e.message!==fullText)throw e
   await enter(await request('state',{opening:true}),0,fullText+'。別の日程・店舗・時間をお選びください。')
   return

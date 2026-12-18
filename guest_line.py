@@ -63,6 +63,9 @@ def message(text,choices=(),title='ご案内'):
                                 color='#663E36' if action.get('data','').startswith('gc:drop:') else '#302E29' if buttons else '#665435'))
     return panel(title,text[:4900],*buttons)
 
+def seat_name(seat,table):
+    if table in (1,2):return '別邸 テーブル'+'AB'[table-1]+'（禁煙・同室にもう1卓ございます）'
+    return '別邸（喫煙可）' if seat else '本店（禁煙）'
 def place(seat):
     return ('西天満つきや 別邸（喫煙可）','大阪市北区西天満3-8-7') if seat else ('西天満つきや 本店（禁煙）','大阪市北区西天満3-10-4')
 def location_buttons(seat):
@@ -103,7 +106,8 @@ def attach(c,uid,p):
     gc.welcome_line(c,p)
 def rank(m):return max(i for i,n in enumerate(gc.RANKS) if m['credit']>=n*gc.UNIT)
 def details(b,shared=False):
-    name,addr=place(b['seat'])
+    _,addr=place(b['seat'])
+    name='西天満つきや '+seat_name(b['seat'],b.get('table'))
     guest=b['reservedFor'].removesuffix('様')
     text=f"{name}\n{b['day']} {b['clock']}　{b['party']}名様"
     if not shared or b['companionNamed']:text+='\n'+guest+'様のお名前でご予約を承っております。'
@@ -124,6 +128,7 @@ def calendar(h,path):
         start=gc.datetime.strptime(day+clock,'%Y-%m-%d%H%M')
     except (ValueError,AttributeError):return h.send_json({},404)
     name,addr=place(int(seat))
+    name=name.split("（")[0]
     data='\r\n'.join(['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Tsukiya//Guest//JA','BEGIN:VEVENT','UID:'+day+clock+seat+'@tsukiya','DTSTAMP:'+gc.datetime.now(gc.timezone.utc).strftime('%Y%m%dT%H%M%SZ'),'DTSTART:'+(start-timedelta(hours=9)).strftime('%Y%m%dT%H%M%SZ'),'DTEND:'+(start-timedelta(hours=6,minutes=30)).strftime('%Y%m%dT%H%M%SZ'),'SUMMARY:'+name,'LOCATION:'+addr,'END:VEVENT','END:VCALENDAR','']).encode()
     h.send_response(200)
     h.send_header('Content-Type','text/calendar; charset=utf-8')

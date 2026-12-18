@@ -141,7 +141,7 @@ def info(c,p,focus=None):
     days,limit=BENEFITS[gl.rank(m)]
     books=[]
     for r in actives(c,p):
-        books.append(dict(id=r['id'],day=r['visit_at'][:10],clock=r['visit_at'][11:16],seat=int(r['seating_area']!='COUNTER'),
+        books.append(dict(table=r['private3_table'],id=r['id'],day=r['visit_at'][:10],clock=r['visit_at'][11:16],seat=int(r['seating_area']!='COUNTER'),
            party=r['party_size'],amount=r['amount'],course=r['course_name'],reservedFor=r['guest_name'],
            companionNamed=bool(r['companion']) and r['guest_name']==r['companion'],dislike=r['dislike'],allergy=r['allergy'],
            duration=r['duration_minutes'],created=r['booked']*1000))
@@ -219,9 +219,22 @@ def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None,snapshot=None
         if used>=2:return None
     course,price=app.bookable_course(day)
     candidates=[None,None]
+    split=(day-today).days<=5
+    table=None
     for room in ('COUNTER',*app.ROOMS):
         idx=int(room!='COUNTER')
-        if candidates[idx] or not app.web_party_allowed(day,room,n):continue
+        if candidates[idx]:continue
+        if room=='PRIVATE3' and split:
+            if not 2<=n<=4:continue
+            for part in (1,2):
+                ok,reason=app.availability_check(c,room,ds+'T'+clock,n,None,150,private3_table=part,guest_calendar=snapshot)
+                if ok:
+                    candidates[idx]=room
+                    table=part
+                    break
+                if full is not None and '予約があります' in reason:full.add(idx)
+            continue
+        if not app.web_party_allowed(day,room,n):continue
         at=ds+'T'+clock
         if snapshot:
             if idx and (room,at) in snapshot.blocks:continue
@@ -235,7 +248,7 @@ def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None,snapshot=None
             reason=str(result[1]) if len(result)>1 else ''
             if reason.startswith('カウンター残り') or '予約があります' in reason or '満室' in reason or '満席' in reason:
                 full.add(idx)
-    return dict(areas=candidates,price=price,course=course)
+    return dict(areas=candidates,price=price,course=course,table=table)
 def enqueue(c,r,tag,text,end):
     uid=get(c,'SELECT guest_uid FROM gc_member WHERE phone=?',r['owner'])[0]
     if not uid or not line_ready(c):return
@@ -253,7 +266,7 @@ def tick(c):
         when=datetime.fromisoformat(r['visit_at'][:16])
         if when<=t:continue
         main=r['seating_area']=='COUNTER'
-        place='西天満つきや '+('本店（禁煙）' if main else '別邸（喫煙可）')
+        place='西天満つきや '+gl.seat_name(not main,r['private3_table'])
         addr='大阪市北区西天満'+('3-10-4' if main else '3-8-7')
         greeting='おはようございます。\n'
         foot='\nご来店を心よりお待ちしております。\n＊お料理は一斉スタートです。ご来店時間を厳守いただきますようお願いいたします。\n早めにお着きの際は店内にて待機いただけます。'
@@ -347,7 +360,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
                     packed[ds]={}
                     for clock,counts in slots.items():
                         sample=next(iter(counts.values()))
-                        packed[ds][clock]=[sample['course'],sample['price'],{n:int(v['areas'][0])+2*int(v['areas'][1]) for n,v in counts.items()}]
+                        packed[ds][clock]=[sample['course'],sample['price'],{n:int(v['areas'][0])+2*int(v['areas'][1])+4*int(bool(v['table'])) for n,v in counts.items()}]
                 result['opening']={'packed':packed,'sold':data['sold']}
             except ValueError as exc:
                 result['calendarError']=str(exc)
@@ -438,17 +451,20 @@ def operate(app,c,p,x,a,admin,via_line=False):
             raise ValueError('満席の為ご案内できません')
         check(opt and type(seat)==int and seat in (0,1) and opt['areas'][seat] and opt['price']*n==x.get('amount'),'空席または料金が変わりました。再度ご確認ください。')
         area=opt['areas'][seat]
+        table=opt['table'] if seat else None
+        check((x.get('shared') is True)==bool(table),'お席の種類が変わりました。もう一度お選びください。')
         guest=clean(x.get('name',''),48,False)
         dislike=clean(x.get('dislike',''),120,False)
         allergy=clean(x.get('allergy',''),160,False)
         note=f"【同伴・当日精算】{m['shop']} {m['nickname']}／苦手：{dislike or '未記入'}／アレルギー：{allergy or '未記入'}"
+        if table:note+="／別邸 テーブル"+"AB"[table-1]+"（禁煙・相席ではなく同室に別卓あり）"
         ts=app.now_iso()
         rid=c.execute("""INSERT INTO reservations(source,status,public_request_id,guest_name,phone,visit_at,party_size,
-        course_name,amount,seating_area,counter_round,duration_minutes,guest_note,cancellation_policy_accepted_at,created_at,updated_at)
-        VALUES('DIRECT','CONFIRMED',?,?,?,?,?,?,?,?,?,150,?,?,?,?)""",
-        ('gc:'+str(uuid.uuid4()),guest or m['nickname'],p,ds+'T'+clock,n,opt['course'],opt['price']*n,area,None if seat else (1 if clock=='18:00' else 2),note,ts,ts,ts)).lastrowid
+        course_name,amount,seating_area,counter_round,duration_minutes,private3_table,guest_note,cancellation_policy_accepted_at,created_at,updated_at)
+        VALUES('DIRECT','CONFIRMED',?,?,?,?,?,?,?,?,?,150,?,?,?,?,?)""",
+        ('gc:'+str(uuid.uuid4()),guest or m['nickname'],p,ds+'T'+clock,n,opt['course'],opt['price']*n,area,None if seat else (1 if clock=='18:00' else 2),table,note,ts,ts,ts)).lastrowid
         c.execute('INSERT INTO gc_booking(rid,phone,companion,dislike,allergy,created,quota_exempt) VALUES(?,?,?,?,?,?,?)',(rid,p,guest,dislike,allergy,time.time(),exempt))
-        place='別邸（喫煙可）' if seat else '本店（禁煙）'
+        place=gl.seat_name(seat,table)
         addr='大阪市北区西天満'+('3-8-7' if seat else '3-10-4')
         if not via_line:enqueue(c,active(c,p,rid),ds+'T'+clock+'-book',f'ご予約を承りました。\n{ds} {clock} {n}名様\n西天満つきや {place}\n{addr}\nお料理は一斉スタートです。お時間厳守でお願いいたします。早めにお着きの際は店内でお待ちいただけます。',datetime.fromisoformat(ds+'T'+clock))
         return info(c,p,rid)
