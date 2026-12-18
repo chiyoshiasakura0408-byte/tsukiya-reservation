@@ -256,11 +256,11 @@ function nextMonth(x){return first(x+32)}
 function move(k){step=k;render();window.scrollTo(0,0)}
 const times=()=>inventory[iso(d)]||{}
 const hasSeat=(t,i)=>Object.values(t).some(v=>v.areas[i])
-const tableText='別邸の個室③をテーブルA・Bに分けてご案内します。各卓2〜4名様、禁煙です。同じお部屋にもう1卓あり、個室ではございません。'
+const tableText='別邸の大きな個室をテーブルA・Bに分けてご案内します。各卓2〜4名様、禁煙です。同じお部屋にもう1卓あり、個室ではございません。'
 function roomHint(t){
  const entries=Object.entries(t).filter(([n,v])=>v.areas[1])
  if(entries.some(([n,v])=>v.table))return tableText
- return entries.length&&entries.every(([n])=>Number(n)>=4)?'別邸は個室③のみ空きがございます。4名様以上でご利用いただけます。':''
+ return entries.length&&entries.every(([n])=>Number(n)>=4)?'別邸は8名個室のみ空きがございます。4名様以上でご利用いただけます。':''
 }
 function flow(){
  let h='<div class="progress">'+['Date','Venue','Time','Guests','Review'].map((n,i)=>btn((i<step?'✓ ':(i+1)+'. ')+n,'move('+i+')',i===step?'now':i<step?'done':'',i>=step)).join('')+'</div>'
