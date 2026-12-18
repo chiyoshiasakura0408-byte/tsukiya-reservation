@@ -187,7 +187,8 @@ class CalendarSeats:
                for i in range(1,days+1) for t in TIMES]
         duration=timedelta(minutes=150)
         for row in c.execute("""SELECT seating_area,visit_at,duration_minutes,vip_through,private3_table FROM reservations
-              WHERE seating_area IN (?,?,?) AND status IN (?,?,?,?) AND substr(visit_at,1,10)<=?""",(*app.ROOMS,*active,hi)):
+              WHERE seating_area IN (?,?,?) AND status IN (?,?,?,?) AND substr(visit_at,1,10)<=?
+              AND (substr(visit_at,1,10)>=? OR duration_minutes>1440)""",(*app.ROOMS,*active,hi,lo)):
             begin,minutes=app.private_reservation_window(row)
             end=begin+timedelta(minutes=minutes)
             if end<=slots[0]:continue
