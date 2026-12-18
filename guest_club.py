@@ -163,6 +163,7 @@ class CalendarSeats:
         self.blocks=set()
         self.used=defaultdict(int)
         self.busy=set()
+        self.tables=set()
         self.capacity=app.COUNTER_CAPACITY
         lo=start.isoformat()
         hi=(start+timedelta(days=days)).isoformat()
@@ -185,19 +186,24 @@ class CalendarSeats:
         slots=[datetime.fromisoformat((start+timedelta(days=i)).isoformat()+'T'+t)
                for i in range(1,days+1) for t in TIMES]
         duration=timedelta(minutes=150)
-        for row in c.execute("""SELECT seating_area,visit_at,duration_minutes,vip_through FROM reservations
+        for row in c.execute("""SELECT seating_area,visit_at,duration_minutes,vip_through,private3_table FROM reservations
               WHERE seating_area IN (?,?,?) AND status IN (?,?,?,?) AND substr(visit_at,1,10)<=?""",(*app.ROOMS,*active,hi)):
             begin,minutes=app.private_reservation_window(row)
             end=begin+timedelta(minutes=minutes)
             if end<=slots[0]:continue
             for at in slots[bisect_right(slots,begin-duration):bisect_left(slots,end)]:
-                self.busy.add((row['seating_area'],at.isoformat(timespec='minutes')))
+                key=(row['seating_area'],at.isoformat(timespec='minutes'))
+                self.busy.add(key)
+                if key[0]=='PRIVATE3':self.tables.add((key,row['private3_table']))
 
     def counter(self,at,n):
         remain=self.capacity-self.used[at]
         return (True,'') if n<=remain else (False,f'カウンター残り{max(0,remain)}席です')
 
-    def room(self,room,at):
+    def room(self,room,at,table=None):
+        key=(room,at)
+        if key in self.blocks:return False,"この個室はブロックされています"
+        if table is not None and (key,None) not in self.tables and (key,table) not in self.tables:return True,""
         return (False,'この個室は同時間帯に予約があります') if (room,at) in self.busy else (True,'')
 
 def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None,snapshot=None):

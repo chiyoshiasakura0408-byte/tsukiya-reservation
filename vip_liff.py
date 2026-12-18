@@ -70,7 +70,15 @@ def handle(db, action, data, base_url):
         user = verify_identity(c, data.get('id_token'))
         if concierge.setting(c,'enabled') != '1':raise ValueError('現在、予約リクエストを休止しております。')
         if action == 'profile':
-            return {'name':concierge.profile(c,user).get('name',''), 'today':datetime.now(concierge.JST).date().isoformat(), 'times':TIMES}
+            # Same ordered seasonal rules as course_name_for_day, sent once per opening.
+            periods=[]
+            for item in concierge_menu.catalog()['courses']:
+                bounds=concierge_menu.PERIODS.get(item['id'])
+                if bounds:
+                    year=re.search(r'(\d{4})年',item['period'])
+                    sm,sd,em,ed=bounds
+                    periods.append([year[1] if year else None,sm*100+sd,em*100+ed,item['name']])
+            return {'periods':periods,'name':concierge.profile(c,user).get('name',''), 'today':datetime.now(concierge.JST).date().isoformat(), 'times':TIMES}
         if action == 'course':
             try:day=date.fromisoformat(data.get('date',''))
             except (TypeError,ValueError):raise ValueError('日付をご確認ください。') from None

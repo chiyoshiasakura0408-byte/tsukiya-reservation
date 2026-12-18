@@ -1697,7 +1697,7 @@ def availability_check(
         if private3_table is None and not public_party_allowed(seating_area, party_size) and not (allow_room_exception and seating_area == "PRIVATE3" and 2 <= party_size <= 3):
             return False, "この個室の利用人数の範囲外です"
         if guest_calendar is not None:
-            return guest_calendar.room(seating_area, visit_at)
+            return guest_calendar.room(seating_area, visit_at, private3_table)
         if c.execute("SELECT 1 FROM seat_blocks WHERE visit_date=? AND time_text=? AND seating_area=?", (visit.date().isoformat(), visit.strftime('%H:%M'), seating_area)).fetchone():
             return False, "この個室はブロックされています"
         end = (
@@ -3000,13 +3000,15 @@ def concierge_availability(day, party, through=False):
     slots = []
     c = con()
     try:
+        from guest_club import CalendarSeats
+        snapshot = CalendarSeats(sys.modules[__name__], c, day - timedelta(days=1), 1, True)
         for course in PUBLIC_COURSES:
             for clock, round_number in (("18:00", 1), ("20:30", 2)):
                 if not public_slot_allowed(day, clock, course):
                     continue
                 for area in ("COUNTER", "PRIVATE"):
                     rooms = ("COUNTER",) if area == "COUNTER" else ROOMS
-                    if any(public_party_allowed(room, party) and availability_check(c, room, str(day)+"T"+clock, party, round_number if room == "COUNTER" else None, 150)[0] for room in rooms):
+                    if any(public_party_allowed(room, party) and availability_check(c, room, str(day)+"T"+clock, party, round_number if room == "COUNTER" else None, 150, guest_calendar=snapshot)[0] for room in rooms):
                         slots.append({"course": course, "area": area, "time": clock})
         return slots
     finally:
@@ -3480,6 +3482,8 @@ class Handler(
                 return self.send_json({"error": "表示できる日付の範囲外です"}, 400)
             c = con()
             try:
+                from guest_club import CalendarSeats
+                snapshot = CalendarSeats(sys.modules[__name__], c, start - timedelta(days=1), 7, True)
                 days = []
                 for offset in range(7):
                     day = start + timedelta(days=offset)
@@ -3490,12 +3494,12 @@ class Handler(
                             allowed = public_slot_allowed(day, time_text, course)
                             available = allowed and web_party_allowed(day, area, party) and availability_check(
                                 c, "PRIVATE3" if area in TABLE_SEATS else area, f"{day.isoformat()}T{time_text}", party,
-                                round_number if area == "COUNTER" else None, 150, private3_table=TABLE_SEATS.get(area)
+                                round_number if area == "COUNTER" else None, 150, private3_table=TABLE_SEATS.get(area), guest_calendar=snapshot
                             )[0]
                             slots[area][time_text] = available
                     priced = bookable_course(day)
                     days.append({"date": day.isoformat(), "slots": slots,
-                                 "marks": availability_display.marks(sys.modules[__name__], c, day, slots),
+                                 "marks": availability_display.marks(sys.modules[__name__], c, day, slots, snapshot),
                                  "course_name": priced[0] if priced else None,
                                  "price_per_person": priced[1] if priced else None})
             finally:

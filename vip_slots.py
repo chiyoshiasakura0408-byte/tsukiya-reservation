@@ -20,7 +20,7 @@ def counter_assignments(app,c,day,clock):
     return assigned,blocked
 
 
-def choose(app,c,day,area,party):
+def choose(app,c,day,area,party,*,snapshot=None):
     if booking_policy.main_restaurant_closure_reason(day,area):
         return None
     if area=='COUNTER':
@@ -30,7 +30,7 @@ def choose(app,c,day,area,party):
             free-=set(assigned)|blocked
         return sorted(free)[:party] if len(free)>=party else None
     if area not in app.ROOMS or not app.public_party_allowed(area,party):return None
-    return [] if all(app.availability_check(c,area,day+'T'+clock,party,None,150)[0] for clock in ('18:00','20:30')) else None
+    return [] if all(app.availability_check(c,area,day+'T'+clock,party,None,150,guest_calendar=snapshot)[0] for clock in ('18:00','20:30')) else None
 
 
 def valid_start(app, day, clock, course):
@@ -41,13 +41,15 @@ def valid_start(app, day, clock, course):
 def availability(app,day,party):
     c=app.con()
     try:
+        from guest_club import CalendarSeats
+        snapshot=CalendarSeats(app,c,day-timedelta(days=1),1,True)
         result=[]
         for key,course in app.PUBLIC_COURSES.items():
             if not valid_start(app, day, '21:00', key):
                 continue
             for area in ('PRIVATE',):
                 rooms=('COUNTER',) if area=='COUNTER' else app.ROOMS
-                if any(app.public_party_allowed(room,party) and choose(app,c,str(day),room,party) is not None for room in rooms):
+                if any(app.public_party_allowed(room,party) and choose(app,c,str(day),room,party,snapshot=snapshot) is not None for room in rooms):
                     result.append({'course':key,'area':area,'time':'18:00','through':True})
         return result
     finally:c.close()
