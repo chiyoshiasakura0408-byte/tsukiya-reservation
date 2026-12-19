@@ -75,7 +75,7 @@ async function loadClub(){
  if(!ranked.length)list.textContent='承認済みの会員はまだいません。'
  const management=document.createElement('details'),label=document.createElement('summary')
  label.textContent='利用申請・会員管理・来店精算'
- management.open=members.some(r=>r.approval==='pending')||bookings.size>0||!!area.querySelector('details[open]')
+ management.open=members.some(r=>r.review||r.approval==='pending')||bookings.size>0||!!area.querySelector('details[open]')
  management.append(label)
  area.replaceChildren(title,list,summary,management)
  function path(r){
@@ -129,7 +129,12 @@ async function loadClub(){
  if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
  paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}
  if(byId.get(r.mid)===r){
-  if(r.rank===4&&!r.blocked)action('極太客に昇格（予約制限解除・連携済みならLINE通知）','promote-premium')
+  if(r.review){
+   const notice=document.createElement('p')
+   notice.textContent='極太客・承認待ち ／ 会員 #'+r.mid+' ／ 直近12か月 '+r.review.n+'回来店・'+r.review.total.toLocaleString('ja-JP')+'円 ／ 直前・無断キャンセルなし'
+   box.append(notice)
+   action('極太客への昇格を承認（連携済みならLINE通知）','promote-premium')
+  }
   if(r.rank===5)action('極太客を解除して太客会員に戻す','remove-premium')
  }
  if(r.eligible&&!r.vip)action('VIP招待','vip')

@@ -32,6 +32,8 @@ WELCOME="まいどおおきに。\n西天満つきやの同伴予約をご利用
 def member_guide(m):
     if gl.rank(m)==5:
         return '【極太客】\n予約可能期間と同時予約件数に上限はございません。同日複数件・当日のご予約も、空席がある限り開始時刻まで承ります。\n\n【キャンセルと降格】'+GUIDE.split('【キャンセルと降格】')[1]
+    if gl.rank(m)==4:
+        return GUIDE.replace('2週間先（14日先）','60日先').replace('同時に1件','同時に5件').replace('「細客」','「太客会員」').replace('次のランクまでの目安は「会員情報」でご確認ください。','')
     return GUIDE.replace('「細客」', '「'+gl.RANK[gl.rank(m)]+'」')
 
 def welcome_line(c,p):
@@ -49,6 +51,7 @@ def schema(c):
     CREATE TABLE IF NOT EXISTS gc_origin(phone TEXT PRIMARY KEY,source TEXT NOT NULL,owner TEXT);
     CREATE TABLE IF NOT EXISTS gc_application(
       phone TEXT PRIMARY KEY,area TEXT NOT NULL,instagram TEXT NOT NULL,notice TEXT DEFAULT '',attempt REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS gc_reviews(phone TEXT PRIMARY KEY,k TEXT UNIQUE,sent INTEGER DEFAULT 0,due REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_welcome(phone TEXT PRIMARY KEY,seen INTEGER DEFAULT 0,queued INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_member(phone TEXT PRIMARY KEY,shop TEXT,nickname TEXT,referrer TEXT,uid TEXT UNIQUE,
       visits INTEGER DEFAULT 0,credit INTEGER DEFAULT 0,sales INTEGER DEFAULT 0,late INTEGER DEFAULT 0,
@@ -288,6 +291,42 @@ def tick(c):
             key=r['visit_at'][:16]+'-'+str(days)
             if due<=t<due+timedelta(hours=1) and r['booked']<=due.replace(tzinfo=JST).timestamp() and not get(c,'SELECT 1 FROM gc_notices WHERE rid=? AND tag=?',r['id'],key):
                 enqueue(c,r,key,greeting+body,due+timedelta(hours=1))
+def candidates(c):
+    end=now()
+    try:start=end.replace(year=end.year-1)
+    except ValueError:start=end.replace(year=end.year-1,day=28)
+    return {r['mid']:dict(n=r['n'],total=r['total']) for r in c.execute("""
+        SELECT m.rowid mid,count(*) n,sum(b.settled) total
+        FROM gc_booking b JOIN reservations r ON r.id=b.rid JOIN gc_member m ON m.phone=b.phone
+        WHERE b.result='visited' AND substr(replace(r.visit_at,' ','T'),1,16) BETWEEN ? AND ?
+        AND m.approval='approved' AND m.premium=0 AND m.credit>=?
+        AND m.late<2 AND m.absent=0 AND coalesce(m.last,0)<?
+        GROUP BY m.rowid HAVING count(*)>=20 AND sum(b.settled)>=4000000
+    """,(start.isoformat()[:16],end.isoformat()[:16],10*UNIT,start.replace(tzinfo=JST).timestamp()))}
+
+def notify_reviews(app):
+    import line_delivery as line
+    with closing(app.con()) as c:
+        with c:
+            c.execute('BEGIN IMMEDIATE')
+            ready=candidates(c)
+            for old in c.execute("SELECT v.phone,m.rowid mid,m.premium FROM gc_reviews v LEFT JOIN gc_member m ON m.phone=v.phone").fetchall():
+                if old['mid'] not in ready and not old['premium']:
+                    c.execute('DELETE FROM gc_reviews WHERE phone=?',(old['phone'],))
+            if not ready:return
+            for mid in ready:
+                c.execute('INSERT OR IGNORE INTO gc_reviews(phone,k) SELECT phone,? FROM gc_member WHERE rowid=?',(str(uuid.uuid4()),mid))
+            job=get(c,"""SELECT m.rowid mid,v.k FROM gc_reviews v JOIN gc_member m ON m.phone=v.phone
+                WHERE m.premium=0 AND v.sent=0 AND v.due<=? ORDER BY v.due LIMIT 1""",time.time())
+            if not job:return
+            c.execute('UPDATE gc_reviews SET due=? WHERE k=?',(time.time()+300,job['k']))
+        mid=job['mid']
+        if not get(c,"SELECT 1 FROM line_sources WHERE source_id=? AND source_type='group' AND active=1",line.TARGET):
+            raise RuntimeError('業務LINE未接続')
+        msg=f"【極太客・店舗承認待ち】会員 #{mid}\n直近12か月の来店・利用額・キャンセル条件を満たしました。\n利用状況データ → 会員管理でご確認ください。\n"+URL.rsplit('/',1)[0]+'/reservations'
+        line.api('message/push',{'to':line.TARGET,'messages':[dict(type='text',text=msg)]},job['k'])
+        with c:c.execute('UPDATE gc_reviews SET sent=1 WHERE k=?',(job['k'],))
+
 def loop(app):
     while True:
         try:
@@ -296,6 +335,8 @@ def loop(app):
                 tick(c)
             gl.deliver(app)
         except Exception as ex:logging.error('guest reminder: %s',type(ex).__name__)
+        try:notify_reviews(app)
+        except Exception as ex:logging.error('premium review: %s',type(ex).__name__)
         time.sleep(45)
 
 def settle(c,app,m,r,action,x):
@@ -325,11 +366,12 @@ def settle(c,app,m,r,action,x):
 
 def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
+        ready=candidates(c)
         rows=c.execute("""SELECT o.source,ref.shop AS origin_shop,ref.nickname AS origin_name,ref.rowid AS origin_id,COALESCE(idn.area,i.area) AS area,idn.phone IS NOT NULL AS has_identity,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.premium,m.credit,m.late,m.absent,
         m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_identity idn ON idn.phone=m.phone LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN gc_origin o ON o.phone=m.phone LEFT JOIN gc_member ref ON ref.phone=o.owner LEFT JOIN
         (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
          WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY m.approval='pending' DESC,r.visit_at IS NULL,r.visit_at,m.joined DESC""")
-        return {'rows':[{**{k:m[k] for k in ('has_identity','source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'rank':gl.rank(m),'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+        return {'rows':[{**{k:m[k] for k in ('has_identity','source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'review':ready.get(m['mid']),'rank':gl.rank(m),'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
     if admin:
         m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
         check(m)
@@ -351,7 +393,9 @@ def operate(app,c,p,x,a,admin,via_line=False):
         if a in ('promote-premium','remove-premium'):
             promote=a=='promote-premium'
             check(m['joined']==x.get('joined') and gl.rank(m)==(4 if promote else 5),'会員情報を更新してください。')
-            if promote:check(not blocked(m),'利用停止中です。')
+            if promote:
+                check(not blocked(m) and x.get('mid') in candidates(c),'現在は極太客の昇格条件を満たしていません。')
+                c.execute("INSERT OR REPLACE INTO gc_reviews(phone,k,sent) VALUES(?,?,1)",(p,str(uuid.uuid4())))
             c.execute('UPDATE gc_member SET premium=? WHERE phone=?',(int(promote),p))
             if promote and m['guest_uid'] and line_ready(c):
                 body='まいどおおきに。日頃のご愛顧に感謝を込めて、プレミアランク「極太客」にご招待いたします。\n'+member_guide(get(c,'SELECT * FROM gc_member WHERE phone=?',p))
@@ -523,6 +567,9 @@ def apply_invite(c,p,x,result):
     if result.get('approval')=='pending':
         c.execute("UPDATE gc_member SET approval='approved' WHERE phone=? AND approval='pending' AND absent=0 AND late<2",(p,))
         if c.execute('SELECT changes()').fetchone()[0]:
+            # staff-invite variants: 0 ordinary SMS, 1 QR, 2 special SMS
+            if invite['tries']==2:
+                c.execute('UPDATE gc_member SET credit=max(credit,?) WHERE phone=?',(10*UNIT,p))
             c.execute('INSERT OR IGNORE INTO gc_welcome(phone) VALUES(?)',(p,))
             welcome_line(c,p)
             return info(c,p)
@@ -651,7 +698,7 @@ def handle(h,app):
                     if a=='register':
                         result=apply_invite(c,session['value'],x,result)
                         check('member' in result,'招待期限をご確認ください。')
-                        c.execute("INSERT INTO gc_origin(phone,source) VALUES(?,?)",(session['value'],'店舗QR招待' if invite['tries'] else '店舗SMS招待'))
+                        c.execute("INSERT INTO gc_origin(phone,source) VALUES(?,?)",(session['value'],'店舗QR招待' if invite['tries']==1 else '店舗SMS招待'))
             c.commit()
         return reply(result)
     except (ValueError,TypeError,KeyError) as ex:return reply({'error':str(ex) if type(ex)==ValueError and str(ex).isascii()==False else '入力内容・予約状況をご確認ください。'},400)
