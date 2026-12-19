@@ -51,6 +51,7 @@ def schema(c):
     CREATE TABLE IF NOT EXISTS gc_origin(phone TEXT PRIMARY KEY,source TEXT NOT NULL,owner TEXT);
     CREATE TABLE IF NOT EXISTS gc_application(
       phone TEXT PRIMARY KEY,area TEXT NOT NULL,instagram TEXT NOT NULL,notice TEXT DEFAULT '',attempt REAL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS gc_application_alert(phone TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS gc_reviews(phone TEXT PRIMARY KEY,k TEXT UNIQUE,sent INTEGER DEFAULT 0,due REAL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_welcome(phone TEXT PRIMARY KEY,seen INTEGER DEFAULT 0,queued INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS gc_member(phone TEXT PRIMARY KEY,shop TEXT,nickname TEXT,referrer TEXT,uid TEXT UNIQUE,
@@ -327,6 +328,25 @@ def notify_reviews(app):
         line.api('message/push',{'to':line.TARGET,'messages':[dict(type='text',text=msg)]},job['k'])
         with c:c.execute('UPDATE gc_reviews SET sent=1 WHERE k=?',(job['k'],))
 
+def queue_application_alerts(c):
+    import concierge
+    owner=concierge.setting(c,'owner')
+    if not owner or not owner.startswith('U'):
+        logging.warning('guest application: owner LINE not configured')
+        return
+    rows=c.execute("""SELECT a.phone,m.rowid mid,m.approval,m.shop,m.nickname,i.area,o.source
+        FROM gc_application_alert a LEFT JOIN gc_member m ON m.phone=a.phone
+        LEFT JOIN gc_application i ON i.phone=a.phone LEFT JOIN gc_origin o ON o.phone=a.phone""").fetchall()
+    for r in rows:
+        if r['approval']=='pending':
+            msg=(f"【同伴予約｜新規利用申請】#{r['mid']}\n"
+                 f"{r['area']} ／ {r['shop']} ／ {r['nickname']}様\n"
+                 f"申請経路　{r['source']}\n"
+                 "管理画面の「利用状況データ」で在籍情報をご確認のうえ、承認または保留をお願いします。\n"
+                 +URL.rsplit('/',1)[0]+'/reservations')
+            concierge.enqueue(c,owner,[dict(type='text',text=msg)],channel='owner',kind='guest-application')
+        c.execute('DELETE FROM gc_application_alert WHERE phone=?',(r['phone'],))
+
 def loop(app):
     while True:
         try:
@@ -335,6 +355,12 @@ def loop(app):
                 tick(c)
             gl.deliver(app)
         except Exception as ex:logging.error('guest reminder: %s',type(ex).__name__)
+        try:
+            with closing(app.con()) as c, c:
+                if get(c,'SELECT 1 FROM gc_application_alert LIMIT 1'):
+                    c.execute('BEGIN IMMEDIATE')
+                    queue_application_alerts(c)
+        except Exception as ex:logging.error('guest application alert: %s',type(ex).__name__)
         try:notify_reviews(app)
         except Exception as ex:logging.error('premium review: %s',type(ex).__name__)
         time.sleep(45)
@@ -592,6 +618,7 @@ def submit_application(c,app,p,x):
     operate(app,c,p,x,'register',False)
     c.execute('INSERT INTO gc_application(phone,area,instagram) VALUES(?,?,?)',(p,area,ig))
     c.execute('INSERT INTO gc_origin VALUES(?,?,?)',(p,source,owner))
+    c.execute('INSERT OR IGNORE INTO gc_application_alert VALUES(?)',(p,))
     return {'status':'received'}
 
 def staff_action(c,app,x,a):
