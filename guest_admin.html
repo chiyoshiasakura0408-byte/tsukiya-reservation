@@ -24,7 +24,6 @@
 <button type="button" id="clubCopy">紹介文とURLをコピー</button>
 <label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest/apply" onclick="this.select()"></label>
 </details>
-<a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
 <details id="clubManage"><summary>利用状況データ</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></section>
 <script>
 (()=>{
@@ -57,7 +56,28 @@ async function loadClub(){
   '未精算の確定予約 '+bookings.size+'件',
   '累計来店 '+members.reduce((sum,r)=>sum+Number(r.visits||0),0)+'回'
  ].join('\n')
- area.replaceChildren(summary)
+ const title=document.createElement('h3')
+ title.textContent='累計来店回数ランキング'
+ const list=document.createElement('div')
+ const ranked=members.filter(r=>r.approval==='approved').sort((a,b)=>b.visits-a.visits||a.mid-b.mid)
+ let rank=0
+ ranked.forEach((r,i)=>{
+  if(!i||Number(r.visits)!==Number(ranked[i-1].visits))rank=i+1
+  const row=document.createElement('div')
+  row.style.cssText='display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 4px;border-top:1px solid #ddd;overflow-wrap:anywhere'
+  const pos=document.createElement('strong'),name=document.createElement('span'),count=document.createElement('strong')
+  pos.textContent=rank+'位'
+  name.textContent=r.shop+'　'+r.nickname+'様'+(r.blocked?'（利用停止）':'')
+  count.textContent=r.visits+'回'
+  row.append(pos,name,count)
+  list.append(row)
+ })
+ if(!ranked.length)list.textContent='承認済みの会員はまだいません。'
+ const management=document.createElement('details'),label=document.createElement('summary')
+ label.textContent='利用申請・会員管理・来店精算'
+ management.open=members.some(r=>r.approval==='pending')||bookings.size>0||!!area.querySelector('details[open]')
+ management.append(label)
+ area.replaceChildren(title,list,summary,management)
  function path(r){
   const seen=new Set(),parts=[]
   while(r&&!seen.has(r.mid)){
@@ -100,7 +120,7 @@ async function loadClub(){
   identity()
   action(r.area?'承認して専用LINEをSMS案内':'利用を承認','approve')
   if(r.approval==='pending')action('保留','hold')
-  area.append(box);continue
+  management.append(box);continue
  }
  if(r.source)box.textContent+=path(r)
  if(r.area)box.append(document.createTextNode(' ／ '+r.area))
@@ -109,7 +129,7 @@ async function loadClub(){
  if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
  paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}
  if(r.eligible&&!r.vip)action('VIP招待','vip')
- area.append(box)}
+ management.append(box)}
  }catch(err){area.textContent=err.message}
 }
 el('Manage').ontoggle=()=>{if(el('Manage').open)loadClub()};el('Refresh').onclick=loadClub
