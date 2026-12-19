@@ -1,21 +1,31 @@
 <style>
 #phoneCard.direct-entry #clubSend{display:none}
-#clubSend{margin:12px 0;padding:12px;border:1px solid #aa9461;border-radius:10px;line-height:1.6}
+#clubSend{display:grid;gap:9px;min-width:0;margin-top:14px;border-top:1px solid #ddd;padding-top:16px}
+#clubSend h2,#clubSend p{margin:0}
+#clubSend p{line-height:1.6}
+#clubSend label{font-size:16px;font-weight:600}
+#clubPhone,#clubSms{box-sizing:border-box;width:100%;min-width:0}
+#clubPhone{min-height:52px;padding:8px 12px;font-size:22px;font-variant-numeric:tabular-nums}
+#clubSms{min-height:46px;font-size:16px}
 #clubSend summary{cursor:pointer;font-weight:bold;padding:8px 0}
-#clubSend input,#clubSend button,#clubSend a{display:block;width:100%;box-sizing:border-box;padding:10px;margin:7px 0;font-size:16px;text-align:center;border-radius:8px}
+#clubSend details input,#clubSend details button,#clubSend a{display:block;width:100%;box-sizing:border-box;padding:10px;margin:7px 0;font-size:16px;text-align:center;border-radius:8px}
 #clubSend a{background:#116e48;color:white}
 #clubSend output{overflow-wrap:anywhere}
 </style>
-<details id="clubSend"><summary>同伴予約URL送信</summary>
-<p>店舗からのSMS招待は、宛先の番号で本人確認後、審査なしで利用できます（7日間有効）。Instagram・LINEでのご紹介は店舗承認制です。</p>
-<label>送信先の携帯電話番号<input id="clubPhone" type="tel" placeholder="090-0000-0000" maxlength="16" autocomplete="off"></label>
-<button id="clubSms" type="button">審査なしの招待URLをSMSで送信</button>
+<section id="clubSend" aria-labelledby="clubTitle">
+<h2 id="clubTitle">同伴予約システム招待</h2>
+<p>SMSで招待された方は、送信先の番号で本人確認後、審査なしでご利用いただけます。招待URLは7日間有効です。</p>
+<label for="clubPhone">お客様の携帯電話番号</label>
+<input id="clubPhone" type="tel" maxlength="16" autocomplete="off">
+<button id="clubSms" type="button">招待URLをSMSで送信</button>
+<output id="clubStatus" aria-live="polite"></output>
+<details><summary>LINE・Instagramでのご紹介（店舗承認制）</summary>
 <a id="clubShare" target="_blank" rel="noopener">申請URLをLINEで共有（承認制）</a>
 <button type="button" id="clubCopy">紹介文とURLをコピー</button>
 <label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest/apply" onclick="this.select()"></label>
-<output id="clubStatus" aria-live="polite"></output>
+</details>
 <a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
-<details id="clubManage"><summary>利用申請・同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></details>
+<details id="clubManage"><summary>利用申請・同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></section>
 <script>
 (()=>{
 const el=id=>document.getElementById('club'+id),url=location.origin+'/guest/apply#staff',status=el('Status')
