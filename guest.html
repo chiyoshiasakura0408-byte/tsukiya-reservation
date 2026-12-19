@@ -122,7 +122,7 @@ const ranks=[[0,'細客'],[1,'B指名会員'],[3,'A指名会員'],[5,'本指名�
 const credit=()=>s.credit??(s.progress??s.visits)*unit
 const progress=()=>Math.floor(credit()/unit)
 const level=()=>ranks.filter(([n])=>progress()>=n).length-1
-const rank=()=>ranks[level()][1]
+const rank=()=>s.premium?"極太客":ranks[level()][1]
 const greeting=()=>rank()+'様、まいどおおきに。<br>'
 function remaining(){
 const next=ranks[level()+1]
@@ -267,7 +267,7 @@ async function enter(v,i,message=''){
   month=first(Date.parse(Object.keys(inventory)[0])/day)
  }
  render();window.scrollTo(0,0)
- if(page===0&&!month&&!calendarError&&s.books.length<s.limit&&!suspended())await stock()
+ if(page===0&&!month&&!calendarError&&(s.premium||s.books.length<s.limit)&&!suspended())await stock()
 }
 let sold={},calendarError=''
 function unpack(packed){
@@ -282,10 +282,18 @@ function unpack(packed){
  return calendar
 }
 const fullText='満席の為ご案内できません'
-async function stock(){const result=await request('calendar',{withStatus:true});if(result){inventory=result.calendar||result;sold=result.sold||{};month=first(Date.parse(Object.keys(result)[0])/day);render()}}
+async function stock(){const result=await request('calendar',{withStatus:true});if(result){inventory=result.calendar||result;sold=result.sold||{};month=first(Date.parse(Object.keys(inventory)[0])/day);render()}}
 const landing=()=>({'#new':0,'#check':1,'#profile':2}[location.hash])
 let step=0,clock='',month=0
 const first=x=>{let t=new Date(x*day);return Date.UTC(t.getUTCFullYear(),t.getUTCMonth(),1)/day}
+function changeMonth(target){
+ if(!s.premium){month=target;d=null;render();return}
+ guard(async()=>{
+  const result=await request('calendar',{withStatus:true,month:iso(target)})
+  if(!result)return
+  inventory=result.calendar;sold=result.sold;month=target;d=null;render()
+ })
+}
 function nextMonth(x){return first(x+32)}
 function move(k){step=k;render();window.scrollTo(0,0)}
 const times=()=>inventory[iso(d)]||{}
@@ -315,7 +323,7 @@ function flow(){
    if(open)anyOpen=true
    cells+=btn(x-month+1,'d='+x+';seat=-1;clock=String();party=0;render()',x===d?'pick':'',!open)
   }
-  return h+'<h2>'+(anyFull&&!anyOpen?fullText:'ご希望日をお選びください')+'</h2><p>'+greeting()+s.days+'日先までの空席をご案内します。<br>ご予約はご来店前日の24時まで承ります。<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','month=first(month-1);d=null;render()','',month<=first(start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','month=nextMonth(month);d=null;render()','',month>=first(end))+'</div><div class="days">'+cells+'</div>'+(anyFull&&anyOpen?'<p class="fullNote">満席の日程　｜　'+fullText+'</p>':'')+(anyFull&&!anyOpen?'':go('店舗を選ぶ','move(1)',!d))
+  return h+'<h2>'+(anyFull&&!anyOpen?fullText:'ご希望日をお選びください')+'</h2><p>'+greeting()+(s.premium?'予約期間・件数の上限はございません。当日も開始時刻前まで承ります。':s.days+'日先までの空席をご案内します。<br>ご予約はご来店前日の24時まで承ります。')+'<br>18:00 ／ 20:30　当日精算</p><div class="month">'+btn('‹','changeMonth(first(month-1))','',month<=first(s.premium?today():start))+(dt.getUTCFullYear()+' / '+(dt.getUTCMonth()+1))+btn('›','changeMonth(nextMonth(month))','',!s.premium&&month>=first(end))+'</div><div class="days">'+cells+'</div>'+(anyFull&&anyOpen?'<p class="fullNote">満席の日程　｜　'+fullText+'</p>':'')+(anyFull&&!anyOpen?'':go('店舗を選ぶ','move(1)',!d))
  }
  const notes=Object.entries(times()).filter(([,v])=>hasSeat(v,1)).map(([k,v])=>[k,roomHint(v)])
  const sharedDay=notes.some(([,v])=>v===tableText)
@@ -365,7 +373,7 @@ tabs.innerHTML=['ご予約','予約確認','会員情報'].map((n,i)=>btn(n,'jum
 let h='<div class="eyebrow">西天満つきや　｜　同伴予約</div><h1>'+['Reservations','My Booking','Membership'][page]+'</h1>'+(msg?bot(safeName(msg)):''),b=s.book,blocked=suspended()
 if(page===0){
 if(blocked)h+=bot(reason()+'に達したため、同伴予約のご利用を停止しています。')
-else if(s.books.length>=s.limit)h+=bot(greeting()+'現在のご予約は'+s.books.length+'件です。同時にご予約いただける上限（'+s.limit+'件）に達しています。')+go('予約を確認する','jump(1)')
+else if(!s.premium&&s.books.length>=s.limit)h+=bot(greeting()+'現在のご予約は'+s.books.length+'件です。同時にご予約いただける上限（'+s.limit+'件）に達しています。')+go('予約を確認する','jump(1)')
 else h+=flow()}
 
 
@@ -375,7 +383,7 @@ if(page===1&&s.books.length>1)h+=card('ご予約をお選びください'+s.book
 if(page===1&&b&&!member.linked)h+=card('予約通知を受け取るには、会員情報でLINE連携をお願いします。'+btn('会員情報を開く','jump(2)','wide'))
 if(page===1)h+=b?card('<div class="tag">ご予約確定</div>'+summary(b)+guestEditor()+directions(b)+calendarLink(b)+'<p>'+policy+'</p>'+(stage==='cancel'?'<p class="red">'+(b.d-today()<=3?'キャンセル料は100％（'+total(b).toLocaleString('ja-JP')+'円）です。'+(s.count?'今回で直前キャンセルが2回となり、ご利用を停止します。':'直前キャンセル1回目として記録します。'):'直前取消の回数には加算されません。')+(level()?'ランクが1段階下がります。':'')+'</p>'+go('取消を確定する','cancel()')+btn('予約を残す','jump(1)','wide'):btn('予約をキャンセル','stage=\'cancel\';render()','wide red'))):card('現在のご予約はありません。'+go('予約画面へ','jump(0)'))
 if(page>=2)h+=card('<div class="tag">招待会員　／　<span id="alias"></span>様</div><h2>'+rank()+'</h2>'+(blocked?'<b class="red">利用停止</b><br>':s.vip===2?'<b>VIP会員</b><br>':s.vip===1?'<b>VIP招待中</b><br>':false?'<b>VIP候補</b><br>':'')+'来店 '+s.visits+'回　｜　直前キャンセル '+s.count+' / 2回<br>無断キャンセル '+(s.noShow?1:0)+' / 1回'+(page===3?'<p>VIP候補の仮基準は来店10回以上、売上条件達成、直近365日の直前取消なし。店舗承認後に招待します。</p>':remaining())+(page===2&&s.vip===1?go('VIP招待を受ける','mutate(&quot;accept&quot;,{},2)'):''))
-if(page===2&&!blocked)h+=card('本日から'+s.days+'日先まで、同時に'+s.limit+'件までご予約いただけます。<br>同じ日のご予約は1件までです。現在のご予約は'+s.books.length+'件です。')
+if(page===2&&!blocked)h+=card(s.premium?'予約可能期間・同時予約件数の上限はございません。同日複数件・当日もご予約いただけます。現在のご予約は'+s.books.length+'件です。':'本日から'+s.days+'日先まで、同時に'+s.limit+'件までご予約いただけます。<br>同じ日のご予約は1件までです。現在のご予約は'+s.books.length+'件です。')
 if(page===2)h+=card('<details><summary>ご予約・会員ランクと利用規定</summary><div>'+memberGuide+'</div></details>')+memberPanel()+lineBox()+shareBox()+btn('ログアウト','logout()','wide')
 app.innerHTML=h
 if(page===1&&b&&stage==='editName'){
@@ -384,8 +392,8 @@ x.value=b.companionNamed?b.reservedFor:''
 document.getElementById('editGuest').onsubmit=e=>{e.preventDefault();changeGuest(x.value)}
 x.focus()
 }
-if(page===0&&d&&step===3&&s.books.length<s.limit&&!blocked){document.getElementById('dislike').value=dislike;document.getElementById('allergy').value=allergy}
-if(page===0&&d&&step===3&&s.books.length<s.limit&&!blocked)document.getElementById("guestName").value=guestDraft
+if(page===0&&d&&step===3&&(s.premium||s.books.length<s.limit)&&!blocked){document.getElementById('dislike').value=dislike;document.getElementById('allergy').value=allergy}
+if(page===0&&d&&step===3&&(s.premium||s.books.length<s.limit)&&!blocked)document.getElementById("guestName").value=guestDraft
 if(page>=2)document.getElementById('alias').textContent=member.nickname
 if(page===2)bindMember()}
 

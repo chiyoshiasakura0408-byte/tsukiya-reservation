@@ -67,7 +67,7 @@ async function loadClub(){
   row.style.cssText='display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:12px 4px;border-top:1px solid #ddd;overflow-wrap:anywhere'
   const pos=document.createElement('strong'),name=document.createElement('span'),count=document.createElement('strong')
   pos.textContent=rank+'位'
-  name.textContent=r.shop+'　'+r.nickname+'様'+(r.blocked?'（利用停止）':'')
+  name.textContent=(r.rank===5?'【極太客】':'')+r.shop+'　'+r.nickname+'様'+(r.blocked?'（利用停止）':'')
   count.textContent=r.visits+'回'
   row.append(pos,name,count)
   list.append(row)
@@ -128,6 +128,10 @@ async function loadClub(){
  if(r.notice){box.append(document.createTextNode(' ／ 専用LINE案内SMS '+({sent:'送信受付済み',sending:'送信確認中',failed:'送信未確認'}[r.notice])));if(!r.blocked)action('専用LINE案内SMSを再送','resend')}
  if(r.id){const t=document.createElement('p');t.textContent='#'+r.id+' '+r.visit_at.replace('T',' ')+' '+r.party_size+'名 ／ 精算額（税込円）';box.append(t)
  paid=document.createElement('input');paid.type='number';paid.value=r.amount;box.append(paid);action('来店・精算済み','settle');action('無断キャンセル・利用停止','absent')}
+ if(byId.get(r.mid)===r){
+  if(r.rank===4&&!r.blocked)action('極太客に昇格（予約制限解除・連携済みならLINE通知）','promote-premium')
+  if(r.rank===5)action('極太客を解除して太客会員に戻す','remove-premium')
+ }
  if(r.eligible&&!r.vip)action('VIP招待','vip')
  management.append(box)}
  }catch(err){area.textContent=err.message}

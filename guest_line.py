@@ -16,7 +16,7 @@ NOTICE='＊お料理は一斉スタートです。ご来店時間を厳守いた
 MENU=[('ご予約','new'),('予約確認','check'),('会員情報','profile'),('登録URLを紹介','invite')]
 HOME=('メニュー','home')
 SKIP=('入力せずに進む','skip')
-RANK=['細客','B指名会員','A指名会員','本指名会員','太客会員']
+RANK=['細客','B指名会員','A指名会員','本指名会員','太客会員','極太客']
 def schema(c):
     c.executescript("""
     CREATE TABLE IF NOT EXISTS gline_state(uid TEXT PRIMARY KEY, body TEXT, expires REAL);
@@ -104,7 +104,7 @@ def attach(c,uid,p):
     gc.check(not gc.get(c,'SELECT 1 FROM gc_member WHERE guest_uid=? AND phone<>?',uid,p),'すでに別の番号で登録されています。')
     gc.check(c.execute('UPDATE gc_member SET guest_uid=? WHERE phone=? AND (guest_uid IS NULL OR guest_uid=?)',(uid,p,uid)).rowcount,'別のLINEと連携済みです。Web会員情報から解除してください。')
     gc.welcome_line(c,p)
-def rank(m):return max(i for i,n in enumerate(gc.RANKS) if m['credit']>=n*gc.UNIT)
+def rank(m):return 5 if m["premium"] else max(i for i,n in enumerate(gc.RANKS) if m['credit']>=n*gc.UNIT)
 def details(b,shared=False):
     _,addr=place(b['seat'])
     name='西天満つきや '+seat_name(b['seat'],b.get('table'))
@@ -273,8 +273,9 @@ def handle(app,c,u,e,jobs):
     if cmd=='check':return show()
     if cmd=='profile':
         i=rank(m)
+        terms='予約期間・件数の上限なし／当日予約可' if i==5 else f"{gc.BENEFITS[i][0]}日先まで・同時に{gc.BENEFITS[i][1]}件まで"
         remaining=f"\nあと{gc.RANKS[i+1]-m['credit']//gc.UNIT}回のご来店でランクアップします。" if i<4 else ''
-        return send(f"{RANK[i]}　{m['nickname']}様\n在籍店舗　{m['shop']}\n携帯番号　下4桁 {p[-4:]}\nご紹介者　{m['referrer'] or 'なし'}\n来店 {m['visits']}回　直前取消 {m['late']}回　無断 {m['absent']}回\n{gc.BENEFITS[i][0]}日先まで・同時に{gc.BENEFITS[i][1]}件まで"+remaining+('\n利用停止中' if gc.blocked(m) else '')+('\nVIP会員' if m['vip']==2 else ''),[('登録URLを紹介','invite'),('在籍店舗を変更','shop'),('源氏名を変更','nickname')]+([('VIP招待を受ける','accept')] if m['vip']==1 else [])+[HOME])
+        return send(f"{RANK[i]}　{m['nickname']}様\n在籍店舗　{m['shop']}\n携帯番号　下4桁 {p[-4:]}\nご紹介者　{m['referrer'] or 'なし'}\n来店 {m['visits']}回　直前取消 {m['late']}回　無断 {m['absent']}回\n{terms}"+remaining+('\n利用停止中' if gc.blocked(m) else '')+('\nVIP会員' if m['vip']==2 else ''),[('登録URLを紹介','invite'),('在籍店舗を変更','shop'),('源氏名を変更','nickname')]+([('VIP招待を受ける','accept')] if m['vip']==1 else [])+[HOME])
     if cmd=='accept':
         gc.operate(app,c,p,{},'accept',False)
         return send('VIP会員に登録しました。',MENU)
@@ -302,8 +303,9 @@ def handle(app,c,u,e,jobs):
         return show('予約名を変更しました。\n')
     if cmd=='new' or cmd.startswith(('date:','party:','venue:')):
         days,limit=gc.BENEFITS[rank(m)]
-        if len(state()['books'])>=limit:return show()
-        return message(RANK[rank(m)]+f'様、まいどおおきに。\n{days}日先までの空席をご確認いただけます。',[uri('空席カレンダーを開く',gc.URL+'#new')],'ご予約')
+        if limit is not None and len(state()['books'])>=limit:return show()
+        period='予約期間・件数の上限はございません。当日もご予約いただけます。' if days is None else f'{days}日先までの空席をご確認いただけます。'
+        return message(RANK[rank(m)]+'様、まいどおおきに。\n'+period,[uri('空席カレンダーを開く',gc.URL+'#new')],'ご予約')
     if step in ('guest','dislike','allergy') and ((s.get('nonce') and cmd=='omit:'+s['nonce']) or text and not cmd):
         x=s['draft']
         x['name' if step=='guest' else step]='' if cmd else gc.clean(text,dict(guest=48,dislike=120,allergy=160)[step])

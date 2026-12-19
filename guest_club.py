@@ -26,14 +26,16 @@ GUIDE="""【ご予約】
 ご来店日の3日前から、キャンセル料を100％申し受けます。
 
 【ご利用停止】
-無断キャンセル1回、またはご来店日の3日前から当日までの直前キャンセルが累計2回に達すると、痛客として「出禁」(ご利用停止)となります。"""
+無断キャンセル1回、またはご来店日の3日前から当日までの直前キャンセルが累計2回に達すると、「痛客」として「出禁」(ご利用停止)となります。"""
 WELCOME="まいどおおきに。\n西天満つきやの同伴予約をご利用いただけるようになりました。"
 
 def member_guide(m):
+    if gl.rank(m)==5:
+        return '【極太客】\n予約可能期間と同時予約件数に上限はございません。同日複数件・当日のご予約も、空席がある限り開始時刻まで承ります。\n\n【キャンセルと降格】'+GUIDE.split('【キャンセルと降格】')[1]
     return GUIDE.replace('「細客」', '「'+gl.RANK[gl.rank(m)]+'」')
 
 def welcome_line(c,p):
-    row=get(c,"""SELECT m.guest_uid,m.credit FROM gc_member m JOIN gc_welcome w ON m.phone=w.phone
+    row=get(c,"""SELECT m.guest_uid,m.credit,m.premium FROM gc_member m JOIN gc_welcome w ON m.phone=w.phone
                 WHERE m.phone=? AND m.approval='approved' AND w.queued=0 AND m.guest_uid IS NOT NULL""",p)
     if not row:return
     msg=gl.message(WELCOME+'\n\n'+member_guide(row),[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'ご利用開始のご案内')
@@ -59,6 +61,11 @@ def schema(c):
     CREATE INDEX IF NOT EXISTS gc_time ON gc_limits(t);
     CREATE TABLE IF NOT EXISTS gc_notices(rid INTEGER,tag TEXT,delivery TEXT UNIQUE,expires REAL,PRIMARY KEY(rid,tag));
     """)
+    if 'premium' not in {r[1] for r in c.execute('PRAGMA table_info(gc_member)')}:
+        with c:
+            c.execute('BEGIN IMMEDIATE')
+            if 'premium' not in {r[1] for r in c.execute('PRAGMA table_info(gc_member)')}:
+                c.execute('ALTER TABLE gc_member ADD COLUMN premium INTEGER NOT NULL DEFAULT 0')
     if 'approval' not in {r[1] for r in c.execute('PRAGMA table_info(gc_member)')}:
         with c:
             c.execute("ALTER TABLE gc_member ADD COLUMN approval TEXT NOT NULL DEFAULT 'approved'")
@@ -97,11 +104,11 @@ def throttle(c,keys):
     c.executemany('INSERT INTO gc_limits VALUES(?,?)',[(key,t) for key,_,_ in keys])
 def line_ready(c):return gl.ready(c)
 def line_id():return gl.identity()['basicId']
-BENEFITS=((14,1),(21,2),(30,3),(45,4),(60,5))
+BENEFITS=((14,1),(21,2),(30,3),(45,4),(60,5),(None,None))
 
 def promotion(c,m):
     if not m['guest_uid'] or blocked(m):return
-    fresh=get(c,'SELECT credit FROM gc_member WHERE phone=?',m['phone'])
+    fresh=get(c,'SELECT credit,premium FROM gc_member WHERE phone=?',m['phone'])
     i=gl.rank(fresh)
     if i<=gl.rank(m):return
     name=gl.RANK[i]
@@ -148,7 +155,7 @@ def info(c,p,focus=None):
     b=next((v for v in books if v['id']==focus),books[0] if books else None)
     intro=bool(get(c,'SELECT 1 FROM gc_welcome WHERE phone=? AND seen=0',p))
     return dict(guide=member_guide(m),welcome=WELCOME if intro else '',member=dict(referral=referral(c,m),mobile=p,shop=m['shop'],nickname=m['nickname'],referrer=m['referrer'],linked=bool(m['guest_uid'])),
-         state=dict(book=b,books=books,days=days,limit=limit,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
+         state=dict(premium=bool(m["premium"]),book=b,books=books,days=days,limit=limit,count=m['late'],visits=m['visits'],credit=m['credit'],vip=m['vip'],noShow=bool(m['absent'])),line=line_ready(c))
 def party(v):
     check(type(v)==int and 2<=v<=8,'2〜8名様でお選びください。')
     return v
@@ -211,7 +218,11 @@ def stock(app,c,day,n,clock='18:00',days=14,exempt=False,full=None,snapshot=None
     check(clock in TIMES)
     rnd=1 if clock=='18:00' else 2
     today=snapshot.start if snapshot else now().date()
-    if not today<day<=today+timedelta(days=days) or not app.staff_slot_allowed(day,clock):return None
+    if days is None:
+        today=now().date()
+        if day<today:return None
+    elif not today<day<=today+timedelta(days=days):return None
+    if not app.staff_slot_allowed(day,clock):return None
     ds=day.isoformat()
     if not exempt and (day-today).days>5:
         used=2*int(ds in snapshot.limit) if snapshot else get(c,"""SELECT count(*) FROM gc_booking b JOIN reservations r ON b.rid=r.id
@@ -303,9 +314,9 @@ def settle(c,app,m,r,action,x):
     check((when<=now()) if absent else (now()<when),'来店日時をご確認ください。')
     check(r['source']=='DIRECT' and not r['square_invoice_id'] and not r['payment_confirmed_at'],'店舗にお問い合わせください。')
     late=(when.date()-now().date()).days<=3
-    score=max(i for i,k in enumerate(RANKS) if m['credit']>=k*UNIT)
+    score=gl.rank(m)
     credit=0 if absent else RANKS[max(0,score-1)]*UNIT
-    c.execute('UPDATE gc_member SET credit=?,late=late+?,absent=?,last=?,vip=? WHERE phone=?',
+    c.execute('UPDATE gc_member SET premium=0,credit=?,late=late+?,absent=?,last=?,vip=? WHERE phone=?',
        (credit,int(late and not absent),int(absent),time.time() if late else m['last'],0 if late else m['vip'],p))
     c.execute("UPDATE gc_booking SET result=? WHERE rid=?",(action,r['id']))
     c.execute("""UPDATE reservations SET status='CANCELLED',staff_seen_at=NULL,cancellation_reason='MANUAL',
@@ -314,11 +325,11 @@ def settle(c,app,m,r,action,x):
 
 def operate(app,c,p,x,a,admin,via_line=False):
     if admin and a=='list':
-        rows=c.execute("""SELECT o.source,ref.shop AS origin_shop,ref.nickname AS origin_name,ref.rowid AS origin_id,COALESCE(idn.area,i.area) AS area,idn.phone IS NOT NULL AS has_identity,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.credit,m.late,m.absent,
+        rows=c.execute("""SELECT o.source,ref.shop AS origin_shop,ref.nickname AS origin_name,ref.rowid AS origin_id,COALESCE(idn.area,i.area) AS area,idn.phone IS NOT NULL AS has_identity,i.instagram,i.notice,m.rowid AS mid,m.approval,m.referrer,substr(m.phone,-4) AS tail,m.joined,m.shop,m.nickname,m.visits,m.vip,m.premium,m.credit,m.late,m.absent,
         m.sales,m.last,r.id,r.visit_at,r.party_size,r.amount FROM gc_member m LEFT JOIN gc_identity idn ON idn.phone=m.phone LEFT JOIN gc_application i ON i.phone=m.phone LEFT JOIN gc_origin o ON o.phone=m.phone LEFT JOIN gc_member ref ON ref.phone=o.owner LEFT JOIN
         (SELECT r.*,b.phone AS owner FROM gc_booking b JOIN reservations r ON r.id=b.rid
          WHERE b.result='' AND r.status='CONFIRMED') r ON r.owner=m.phone ORDER BY m.approval='pending' DESC,r.visit_at IS NULL,r.visit_at,m.joined DESC""")
-        return {'rows':[{**{k:m[k] for k in ('has_identity','source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
+        return {'rows':[{**{k:m[k] for k in ('has_identity','source','origin_shop','origin_name','origin_id','area','instagram','notice','mid','approval','referrer','tail','joined','shop','nickname','visits','vip','id','visit_at','party_size','amount')},'rank':gl.rank(m),'eligible':eligible(m),'blocked':bool(blocked(m))} for m in rows],'line':line_ready(c)}
     if admin:
         m=get(c,'SELECT * FROM gc_member WHERE rowid=?',x.get('mid'))
         check(m)
@@ -337,6 +348,15 @@ def operate(app,c,p,x,a,admin,via_line=False):
                 welcome_line(c,p)
             return {'ok':True}
         check(m['approval']=='approved','店舗承認待ちです。')
+        if a in ('promote-premium','remove-premium'):
+            promote=a=='promote-premium'
+            check(m['joined']==x.get('joined') and gl.rank(m)==(4 if promote else 5),'会員情報を更新してください。')
+            if promote:check(not blocked(m),'利用停止中です。')
+            c.execute('UPDATE gc_member SET premium=? WHERE phone=?',(int(promote),p))
+            if promote and m['guest_uid'] and line_ready(c):
+                body='まいどおおきに。日頃のご愛顧に感謝を込めて、プレミアランク「極太客」にご招待いたします。\n'+member_guide(get(c,'SELECT * FROM gc_member WHERE phone=?',p))
+                gl.queue(c,m['guest_uid'],gl.message(body,[gl.uri('ご予約へ',URL+'#new'),gl.uri('会員情報を見る',URL+'#profile')],'極太客へのランクアップのお知らせ'),time.time()+86400)
+            return {'ok':True}
         if a=='vip':
             check(eligible(m) and not m['vip'])
             c.execute('UPDATE gc_member SET vip=1 WHERE phone=?',(p,))
@@ -352,7 +372,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
         result=info(c,p)
         st=result.get('state')
         if (x.get('opening') is True and st and not result.get('welcome') and not st['noShow']
-                and st['count']<2 and len(st['books'])<st['limit']):
+                and st['count']<2 and (st['limit'] is None or len(st['books'])<st['limit'])):
             try:
                 data=operate(app,c,p,{'withStatus':True},'calendar',False)
                 packed={}
@@ -410,15 +430,22 @@ def operate(app,c,p,x,a,admin,via_line=False):
         days,limit=BENEFITS[gl.rank(m)]
         exempt=gl.rank(m)>=EXEMPT_RANK
         current=actives(c,p)
-        taken={v['visit_at'][:10] for v in current}
-        check(not blocked(m) and len(current)<limit,'現在ご予約をお受けできません。予約確認をご覧ください。')
+        taken=set() if limit is None else {v['visit_at'][:10] for v in current}
+        check(not blocked(m) and (limit is None or len(current)<limit),'現在ご予約をお受けできません。予約確認をご覧ください。')
         app.booking_blocks.ensure_allowed(c,p)
         if a=='calendar':
             start=now().date()
+            span=days
+            if days is None:
+                import calendar
+                selected=date.fromisoformat(x.get('month',start.replace(day=1).isoformat()))
+                check(selected.day==1 and selected>=start.replace(day=1),'対象月を選び直してください。')
+                start=selected
+                span=calendar.monthrange(start.year,start.month)[1]-1
             out={}
             sold={}
-            snapshot=CalendarSeats(app,c,start,days,exempt) if hasattr(app,'private_reservation_window') and len(app.ROOMS)==3 and start>=date(2026,11,1) else None
-            for i in range(days+1):
+            snapshot=CalendarSeats(app,c,start-timedelta(days=1) if days is None else start,span+1 if days is None else span,exempt) if hasattr(app,'private_reservation_window') and len(app.ROOMS)==3 and start>=date(2026,11,1) else None
+            for i in range(span+1):
                 day=start+timedelta(days=i)
                 slots={}
                 full=set()
@@ -436,13 +463,13 @@ def operate(app,c,p,x,a,admin,via_line=False):
         n=party(x.get('party'))
         if a=='stock':
             start=now().date()
-            return {d.isoformat():None if d.isoformat() in taken else stock(app,c,d,n,days=days,exempt=exempt) for d in (start+timedelta(days=i) for i in range(days+1))}
+            return {d.isoformat():None if d.isoformat() in taken else stock(app,c,d,n,days=days,exempt=exempt) for d in (start+timedelta(days=i) for i in range((days if days is not None else 30)+1))}
         check(x.get('agree') is True)
         ds=clean(x.get('day'),10)
         dt=date.fromisoformat(ds)
         check(ds==dt.isoformat())
         clock=x.get('clock','18:00')
-        check(dt>now().date(),'同伴予約の受付はご来店前日の24時までです。')
+        check(days is None or dt>now().date(),'同伴予約の受付はご来店前日の24時までです。')
         check(ds not in taken,'同じ日のご予約は1件までです。')
         full=set()
         opt=stock(app,c,dt,n,clock,days,exempt,full)
