@@ -72,6 +72,14 @@ main{max-width:1450px;margin:auto;padding:16px}.pages{display:flex;flex-wrap:wra
   min-width: 0;
 }
 #bookingLinkForm label { font-size: 16px; font-weight: 600; }
+#bookingDays button[aria-pressed="true"], #pickBookingDate.has-date {
+  background:#116e48;
+  border-color:#116e48;
+  color:#fff;
+  font-weight:700;
+}
+#pickBookingDate.has-date::before { content:"✓ "; }
+#bookingDays button:enabled:active { background:#116e48; color:#fff; }
 #pickBookingDate, #bookingLinkPhone, #sendBookingLinkButton {
   box-sizing: border-box;
   width: 100%;
@@ -906,11 +914,14 @@ function renderBookingMonth(){
     const button=document.createElement('button');
     button.type='button';button.textContent=String(day);button.disabled=date<today;
     button.setAttribute('aria-label',date);
+    button.setAttribute('aria-pressed',String(date===$('bookingLinkDate').value));
     button.addEventListener('click',()=>{
       $('bookingLinkDate').value=date;
       closeBookingPicker();
       const direct=openNearDateEntry();
       $('pickBookingDate').textContent=direct?'予約日を選択':date;
+      $('pickBookingDate').classList.toggle('has-date',!direct);
+      renderBookingMonth();
     });
     grid.append(button);
   }
@@ -945,6 +956,8 @@ async function sendBookingLink(event){
     status.textContent=`${visitDate}の予約URLのSMS送信を受け付けました。`;
     dateInput.value='';
     $('pickBookingDate').textContent='予約日を選択';
+    $('pickBookingDate').classList.remove('has-date');
+    renderBookingMonth();
     input.value='';
   }catch(error){status.textContent=error.message}
   finally{button.disabled=false;input.readOnly=false;dateInput.disabled=false;$('pickBookingDate').disabled=false}
