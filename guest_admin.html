@@ -25,7 +25,7 @@
 <label>Instagram掲載用URL（店舗承認制）<input readonly value="https://tsukiya-reservation.onrender.com/guest/apply" onclick="this.select()"></label>
 </details>
 <a href="/guest" target="_blank" rel="noopener">同伴予約画面を開く</a>
-<details id="clubManage"><summary>利用申請・同伴会員・来店精算</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></section>
+<details id="clubManage"><summary>利用状況データ</summary><button type="button" id="clubRefresh">更新</button><div id="clubRows"></div></details></section>
 <script>
 (()=>{
 const el=id=>document.getElementById('club'+id),url=location.origin+'/guest/apply#staff',status=el('Status')
@@ -45,8 +45,19 @@ el('Sms').onclick=async e=>{
 }
 async function loadClub(){
  const area=el('Rows')
- try{const v=await api('list');area.textContent='同伴専用LINE連携 '+(v.line?'設定済み':'未設定')+' ／ '+v.rows.length+'名 ／ 承認待ち '+v.rows.filter(r=>r.approval==='pending').length+'名'
- const byId=new Map(v.rows.map(r=>[r.mid,r]))
+ try{const v=await api('list');const byId=new Map(v.rows.map(r=>[r.mid,r]))
+ const members=[...byId.values()]
+ const bookings=new Set(v.rows.filter(r=>r.id!=null).map(r=>r.id))
+ const summary=document.createElement('div')
+ summary.style.cssText='white-space:pre-line;line-height:1.8;padding:8px 0'
+ summary.textContent=[
+  '同伴専用LINE連携　'+(v.line?'設定済み':'未設定'),
+  '登録者 '+members.length+'名 ／ 承認待ち '+members.filter(r=>r.approval==='pending').length+'名',
+  '利用可能 '+members.filter(r=>r.approval==='approved'&&!r.blocked).length+'名 ／ 利用停止 '+members.filter(r=>r.blocked).length+'名',
+  '未精算の確定予約 '+bookings.size+'件',
+  '累計来店 '+members.reduce((sum,r)=>sum+Number(r.visits||0),0)+'回'
+ ].join('\n')
+ area.replaceChildren(summary)
  function path(r){
   const seen=new Set(),parts=[]
   while(r&&!seen.has(r.mid)){
