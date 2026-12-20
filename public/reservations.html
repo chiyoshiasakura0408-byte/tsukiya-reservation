@@ -301,7 +301,7 @@ function customerNameCell(r){
  if(!r.customer_id)return name;
  return `<span class="guest-with-link"><span>${name}</span><a class="customer-link" href="/customers?customer_id=${Number(r.customer_id)}">顧客情報へ</a></span>`;
 }
-function showSeatDetail(id){const r=reservations.find(x=>Number(x.id)===id);if(!r)return;if($('phoneCard').hidden)togglePhone(true);$('phoneForm').hidden=true;$('reservationDetail').hidden=false;const fields=[['予約ID',`#${r.id}`],['予約日時',String(r.visit_at||'').replace('T',' ')],['席',areaLabel(r)],['お名前',r.guest_name],['電話番号',r.phone||'—'],['メール',r.email||'—'],['人数',`${r.party_size}名`],['予約区分',r.reservation_category||'—'],['ドリンク条件',r.beverage_policy||'—'],['コース',r.course_name||'—'],[r.source==='DIRECT'?'お料理代（当日精算）':'お料理代総額',yen(r.amount)],...(r.additional_invoices?.length?[['決済済み',yen(r.amount-r.additional_unpaid)],['差額未決済',yen(r.additional_unpaid)]]:[]),['状況',r.source==='DIRECT'&&r.status==='CONFIRMED'?'予約確定・当日精算':statusLabel(r)],['アレルギー',r.customer_allergies||'—'],['苦手食材',r.customer_disliked_foods||'—'],['好みの席',r.customer_preferred_seat||'—'],['好みの飲み物',r.customer_preferred_drinks||'—'],...(r.booking_receipt_name?[['ご予約時の領収書宛名',r.booking_receipt_name]]:[]),['備考',r.guest_note||'—'],['確定メール用の備考',r.confirmation_note||'—'],['お祝い',r.celebration_items||'—'],['プレート',r.plate_message||'—']];$('reservationDetail').innerHTML='<div class="section-heading"><h2>予約詳細</h2><button onclick="closeSeatDetail()">✕ 閉じる</button></div>'+reservationNoteEditor(r)+detailAction('席変更',roomEditor(r)+roomSwapEditor(r))+detailAction('人数変更',paidPartyEditor(r)+pendingBankPartyEditor(r)+customerPartyInfo(r)+directPartyEditor(r))+reservationTimeEditor(r)+'<dl>'+fields.map(([label,value])=>`<dt>${escapeHtml(label)}</dt><dd>${label==='お名前'?customerNameCell(r):escapeHtml(value)}</dd>`).join('')+reservationEmailRows(r)+'</dl>'+receiptLinks(r)+(['PENDING','INVOICED','ERROR','CONFIRMED'].includes(r.status)?`<div style="position:sticky;bottom:0;background:#fff;padding:12px 0"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" style="color:#a32929;min-height:44px" onclick="cancelSeatReservation(${Number(r.id)},this)">予約キャンセル</button>${r.customer_id?`<a class="customer-link" style="background:#812b30" href="/customers?customer_id=${Number(r.customer_id)}&amp;booking_block=1" aria-label="☠️ ブラックリスト登録・確認">☠️ブラックリスト登録☠️</a>`:''}</div><p>4日前まではSquareカード決済を朝倉の承認後に返金します。3日前からはキャンセル料100％です。銀行振込・エラーは店舗対応となります。</p><p role="status" id="cancelSeatMessage"></p></div>`:(r.customer_id?`<div style="margin-top:12px"><a class="customer-link" style="background:#812b30" href="/customers?customer_id=${Number(r.customer_id)}&amp;booking_block=1" aria-label="☠️ ブラックリスト登録・確認">☠️ブラックリスト登録☠️</a></div>`:''));$('phoneCard').scrollTop=0}
+function showSeatDetail(id){const r=reservations.find(x=>Number(x.id)===id);if(!r)return;if($('phoneCard').hidden)togglePhone(true);$('phoneForm').hidden=true;$('reservationDetail').hidden=false;const fields=[['予約ID',`#${r.id}`],['予約日時',String(r.visit_at||'').replace('T',' ')],['席',areaLabel(r)],['お名前',r.guest_name],['電話番号',r.phone||'—'],['メール',r.email||'—'],['人数',`${r.party_size}名`],['予約区分',r.reservation_category||'—'],['ドリンク条件',r.beverage_policy||'—'],['コース',r.course_name||'—'],[r.source==='DIRECT'?'お料理代（当日精算）':'お料理代総額',yen(r.amount)],...(r.additional_invoices?.length?[['決済済み',yen(r.amount-r.additional_unpaid)],['差額未決済',yen(r.additional_unpaid)]]:[]),['状況',r.source==='DIRECT'&&r.status==='CONFIRMED'?'予約確定・当日精算':statusLabel(r)],['アレルギー',r.customer_allergies||'—'],['苦手食材',r.customer_disliked_foods||'—'],['好みの席',r.customer_preferred_seat||'—'],['好みの飲み物',r.customer_preferred_drinks||'—'],...(r.booking_receipt_name?[['ご予約時の領収書宛名',r.booking_receipt_name]]:[]),['備考',r.guest_note||'—'],['確定メール用の備考',r.confirmation_note||'—'],['お祝い',r.celebration_items||'—'],['プレート',r.plate_message||'—']];$('reservationDetail').innerHTML='<div class="section-heading"><h2>予約詳細</h2><button onclick="closeSeatDetail()">✕ 閉じる</button></div>'+reservationNoteEditor(r)+detailAction('席変更',roomEditor(r)+roomSwapEditor(r))+detailAction('人数変更',paidPartyEditor(r)+pendingBankPartyEditor(r)+customerPartyInfo(r)+directPartyEditor(r))+reservationTimeEditor(r)+'<dl>'+fields.map(([label,value])=>`<dt>${escapeHtml(label)}</dt><dd>${label==='お名前'?customerNameCell(r):escapeHtml(value)}</dd>`).join('')+reservationEmailRows(r)+'</dl>'+statementButton(r)+receiptLinks(r)+(['PENDING','INVOICED','ERROR','CONFIRMED'].includes(r.status)?`<div style="position:sticky;bottom:0;background:#fff;padding:12px 0"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" style="color:#a32929;min-height:44px" onclick="cancelSeatReservation(${Number(r.id)},this)">予約キャンセル</button>${r.customer_id?`<a class="customer-link" style="background:#812b30" href="/customers?customer_id=${Number(r.customer_id)}&amp;booking_block=1" aria-label="☠️ ブラックリスト登録・確認">☠️ブラックリスト登録☠️</a>`:''}</div><p>4日前まではSquareカード決済を朝倉の承認後に返金します。3日前からはキャンセル料100％です。銀行振込・エラーは店舗対応となります。</p><p role="status" id="cancelSeatMessage"></p></div>`:(r.customer_id?`<div style="margin-top:12px"><a class="customer-link" style="background:#812b30" href="/customers?customer_id=${Number(r.customer_id)}&amp;booking_block=1" aria-label="☠️ ブラックリスト登録・確認">☠️ブラックリスト登録☠️</a></div>`:''));$('phoneCard').scrollTop=0}
 function reservationTimeEditor(r){
  if(r.status!=='CONFIRMED'||r.vip_through||r.special_meal_count!=null)return '';
  const dateEditor=r.seating_area==='COUNTER'&&!Number(r.counter_charter)?`<details><summary class="room-swap-primary">日付変更</summary><label for="moveDay">変更後の来店日（同一コース期間内）</label><input type="date" id="moveDay" value="${escapeHtml(r.visit_at.slice(0,10))}"><button onclick="moveBookingDay(${Number(r.id)},this)">日付のみ保存（通知なし）</button><p role="status" id="moveStatus"></p></details>`:'';
@@ -615,6 +615,77 @@ async function changePartySize(id,button){
  }catch(e){status.textContent=e.message;button.disabled=false}
 }
 async function cancelSeatReservation(id,button){const r=reservations.find(x=>Number(x.id)===id);if(!r||!confirm(`${r.guest_name}様の予約をキャンセルしますか？席を空け、未決済のSquare請求書は停止します。4日前までのSquareカード決済は朝倉の承認後に返金します。3日前からは100％のキャンセル料となります。`))return;button.disabled=true;try{await api(`/api/reservations/${id}/cancel`,{method:'POST'});closeSeatDetail();await load();$('status').textContent='予約をキャンセルしました。返金対象額がある場合は返金手続きを受け付けました。'}catch(e){$('cancelSeatMessage').textContent=e.message;button.disabled=false}}
+function statementBlock(r){
+ if(!r || r.status!=='CONFIRMED'||r.source==='DIRECT'||!['BANK','SQUARE'].includes(r.payment_source)||!r.payment_confirmed_at||!Number.isFinite(Date.parse(r.payment_confirmed_at))||!Number.isSafeInteger(r.amount)||r.amount<=0||!Number.isInteger(r.party_size)||r.party_size<1||!r.visit_at||!(r.booking_receipt_name?.trim()||r.guest_name?.trim()))return '入金確認済みの予約のみ発行できます。';
+ if((r.source==='WEB_CARD'&&r.web_checkout_state!=='PAID')||r.additional_unpaid||r.additional_invoices?.some(x=>x.state!=='PAID')||r.customer_party_change?.state==='OPEN')return '差額・返金などの精算状況をご確認ください。';
+ return '';
+}
+function statementButton(r){
+ const reason=statementBlock(r);
+ return '<div style="margin:14px 0"><button type="button" '+(reason?'disabled':'')+' onclick="issueStatement('+Number(r.id)+',this)">支払明細書発行</button> <small>'+(reason||'PDF・A4')+'</small></div>';
+}
+async function issueStatement(id,btn){
+ btn.disabled=true;
+ try{
+  const rows=await api('/api/reservations',{cache:'no-store'});
+  const r=rows.find(x=>Number(x.id)===id), reason=statementBlock(r);
+  if(reason){alert(reason);return}
+  const link=document.createElement('a'),url=URL.createObjectURL(statementPdf(r));
+  link.href=url;link.download='西天満つきや_支払明細書_'+id+'.pdf';
+  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+ }catch(e){alert('支払明細書を発行できませんでした。予約を再読み込みしてください。')}
+ finally{btn.disabled=false}
+}
+function statementPdf(r){
+ const c=document.createElement('canvas');c.width=1440;c.height=2037;
+ const g=c.getContext('2d'), ink='#182d38',gold='#906b38';
+ g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+ function write(v,x,y,size=34,width=1180,align='left',color=ink){
+  g.fillStyle=color;g.textAlign=align;g.font=size+'px "Hiragino Sans","Yu Gothic","Noto Sans CJK JP",sans-serif';
+  g.fillText(String(v).replace(/\s+/g,' '),x,y,width);
+ }
+ function line(y){g.fillStyle='#b5bfc0';g.fillRect(120,y,1200,2)}
+ const date=v=>new Date(v).toLocaleDateString('ja-JP',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'});
+ const money=v=>'￥'+v.toLocaleString('ja-JP');
+ const name=r.booking_receipt_name?.trim()||r.guest_name.trim();
+ write('西天満 つきや',120,155,40,500,'left',gold);
+ write('発行日　'+date(Date.now()),1320,145,30,600,'right');
+ write('予約番号　#'+r.id,1320,200,30,600,'right');
+ write('支 払 明 細 書',720,335,60,960,'center');
+ write(name+(/(様|御中)$/.test(name)?'':'　様'),120,495,43);line(528);
+ write('下記のとおり、お料理代のお支払いを確認いたしました。',120,625);
+ g.fillStyle='#f2f4f3';g.fillRect(120,688,1200,158);
+ write('お支払額（税込）',160,783,36);write(money(r.amount),1270,790,64,700,'right');
+ const adjusted=r.additional_invoices?.length||r.customer_party_change;
+ const method=r.payment_source==='BANK'?'銀行振込':'Square決済';
+ const entries=[['ご予約日時',String(r.visit_at).replace('T',' ').slice(0,16)],['ご予約人数',r.party_size+'名'],[adjusted?'初回入金確認日':'入金確認日',date(r.payment_confirmed_at)],[adjusted?'初回支払方法':'支払方法',method]];
+ entries.forEach(([key,value],i)=>{write(key,120,955+i*80,32,335,'left',gold);write(value,490,955+i*80,35,815)});
+ line(1280);write('内容',120,1350,30);write('数量',930,1350,30,250,'right');write('税込金額',1320,1350,30,330,'right');line(1385);
+ const split=r.special_meal_count==null&&!r.customer_party_change&&r.amount%r.party_size===0 && (!r.unit_price||r.unit_price*r.party_size===r.amount);
+ write(r.course_name||'お料理代',120,1470,35,630);write(split?r.party_size+'名':'一式',930,1470,34,170,'right');write(money(r.amount),1320,1470,36,350,'right');
+ if(split)write('お一人様　'+money(r.amount/r.party_size)+'（税込）',120,1538,29,730);
+ line(1595);write('予約時のお料理代の明細です。当日の追加注文は含みません。',120,1680,29);
+ write('西天満 つきや',1320,1860,42,700,'right');
+ return statementImagePdf(c);
+}
+// Embed the rendered Japanese page without relying on fonts on the recipient's device.
+function statementImagePdf(c){
+ const jpeg=Uint8Array.from(atob(c.toDataURL('image/jpeg',0.95).split(',')[1]),ch=>ch.charCodeAt(0));
+ const parts=[],offsets=[0];let length=0;
+ function add(data){const bytes=typeof data==='string'?new TextEncoder().encode(data):data;parts.push(bytes);length+=bytes.length}
+ function obj(n,body){offsets[n]=length;add(n+' 0 obj\n'+body+'\nendobj\n')}
+ add('%PDF-1.4\n');
+ obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
+ obj(2,'<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+ obj(3,'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Img 4 0 R >> >> /Contents 5 0 R >>');
+ offsets[4]=length;add('4 0 obj\n<< /Type /XObject /Subtype /Image /Width '+c.width+' /Height '+c.height+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+jpeg.length+' >>\nstream\n');add(jpeg);add('\nendstream\nendobj\n');
+ const ops='q 595 0 0 842 0 0 cm /Img Do Q\n';
+ obj(5,'<< /Length '+ops.length+' >>\nstream\n'+ops+'endstream');
+ const pos=length;add('xref\n0 6\n0000000000 65535 f \n');
+ offsets.slice(1).forEach(o=>add(String(o).padStart(10,'0')+' 00000 n \n'));
+ add('trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+pos+'\n%%EOF\n');
+ return new Blob(parts,{type:'application/pdf'});
+}
 function receiptLinks(r){return (r.receipts||[]).map(x=>`<p><strong>伝票売上：${yen(x.sales)}</strong> <a href="${escapeHtml(x.imageUrl)}" target="_blank" rel="noopener noreferrer">原本写真を確認</a></p>`).join('')}
 function closeSeatDetail(){$('reservationDetail').hidden=true;$('phoneForm').hidden=false;$('phoneCard').scrollTop=0}
 function toggleCelebration(button){button.classList.toggle('active');button.setAttribute('aria-pressed',button.classList.contains('active')?'true':'false');$('plateField').hidden=!document.querySelector('[data-celebration*="ケーキ"].active');if($('plateField').hidden)$('plateMessage').value=''}
