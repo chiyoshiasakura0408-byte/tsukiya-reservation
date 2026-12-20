@@ -2392,6 +2392,51 @@ def cancellation_token(r):
     return str(r["id"]) + "." + hmac.new(ADMIN_TOKEN.encode(), data.encode(), hashlib.sha256).hexdigest()
 
 
+def statement_token(r):
+    if not ADMIN_TOKEN:
+        return ""
+    data = "guest-statement-v1|" + "|".join(str(r[k] or "") for k in ("id", "created_at", "email"))
+    return str(r["id"]) + "." + hmac.new(ADMIN_TOKEN.encode(), data.encode(), hashlib.sha256).hexdigest()
+
+
+def statement_paid(r):
+    return (r["status"] == "CONFIRMED" and r["source"] != "DIRECT"
+            and r["payment_source"] in ("BANK", "SQUARE") and r["payment_confirmed_at"]
+            and r["amount"] and r["amount"] > 0 and r["party_size"] and r["party_size"] > 0)
+
+
+def guest_statement(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9]{1,18}\.[0-9a-f]{64}", token):
+        return None
+    c = con()
+    try:
+        c.execute("BEGIN")
+        rid = int(token.split(".")[0])
+        row = c.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
+        if not row or not (hmac.compare_digest(statement_token(row), token)
+                           or hmac.compare_digest(cancellation_token(row), token)):
+            return None
+        r = dict(row)
+        if not statement_paid(r) or customer_party.open_balance(c, rid):
+            return None
+        if c.execute("SELECT 1 FROM cancellation_refunds WHERE reservation_id=?", (rid,)).fetchone():
+            return None
+        if r["source"] == web_checkout.SOURCE and not c.execute(
+                "SELECT 1 FROM web_checkouts WHERE reservation_id=? AND state='PAID'", (rid,)).fetchone():
+            return None
+        changes = reservation_changes.summary(c, rid)
+        if changes["additional_unpaid"] or any(x["state"] != "PAID" for x in changes["additional_invoices"]):
+            return None
+        result = {k:r.get(k) for k in ("id","visit_at","party_size","course_name","amount",
+                  "payment_source","payment_confirmed_at","special_meal_count","unit_price")}
+        result["guest_name"] = str(r.get("booking_receipt_name") or "").strip() or r["guest_name"]
+        result["additional_invoices"] = [True] if changes["additional_invoices"] else []
+        result["customer_party_change"] = bool(customer_party.summary(c,rid)["customer_party_change"])
+        return result
+    finally:
+        c.close()
+
+
 def cancellation_url(r):
     token = cancellation_token(r)
     return APP_BASE_URL + "/cancel-reservation#" + token if token and APP_BASE_URL.startswith("https://") else ""
@@ -2476,6 +2521,11 @@ def send_confirmation(r):
     chat_proof = str(r['id']) + '.' + hmac.new(ADMIN_TOKEN.encode(), chat_data.encode(), hashlib.sha256).hexdigest() if ADMIN_TOKEN else ''
     chat_link = APP_BASE_URL + '/concierge/en#visit=' + chat_proof if chat_proof and APP_BASE_URL.startswith('https://') else ''
     staff_en = ('Talk to staff on the day of your visit (Japan time):\n' + chat_link + '\nSend messages in English; Mr Asakura replies via LINE with translation. Please allow time during service.') if chat_link else ''
+    statement_ja = statement_en = ""
+    if statement_paid(r) and ADMIN_TOKEN and APP_BASE_URL.startswith("https://"):
+        link = APP_BASE_URL + "/payment-statement#" + statement_token(r)
+        statement_ja = "支払明細書（PDF）はご来店後もこちらから発行できます。\n" + link + "\nお客様専用のため、リンクの共有はお控えください。"
+        statement_en = "Download your payment statement (PDF), including after your visit.\n" + link + "\nPlease keep this personal link private."
     cancel_link = cancellation_url(r)
     cancel_ja = ("人数変更・キャンセルはこちら（2名以上）\n" + cancel_link + "\nリンク先で内容とキャンセル規定をご確認のうえ、お手続きください。キャンセル規定に基づき返金対象額を計算します。Squareカード決済は店舗責任者の確認・承認後に返金し、銀行振込・処理できない場合は店舗で対応します。カード明細への反映には通常さらに2〜7営業日ほどかかる場合があります。") if cancel_link else "キャンセルをご希望の場合は店舗へお問い合わせください。"
     cancel_en = ("Change guest count (minimum 2) or cancel your reservation:\n" + cancel_link + "\nReview the cancellation policy before confirming. Eligible Square card payments are refunded after approval by the restaurant owner. Bank transfers and exceptions require assistance from the restaurant. Card statements may take a further 2–7 business days to reflect refunds.") if cancel_link else "Please contact the restaurant to cancel your reservation."
@@ -2500,6 +2550,8 @@ Guests: {r['party_size']}
 We look forward to welcoming you. Please arrive on time, as each seating begins together.
 
 {staff_en}
+
+{statement_en}
 
 {cancel_en}
 
@@ -2531,6 +2583,8 @@ Nishitenma Tsukiya
 
 当日は心を尽くしてお迎えいたします。
 どうぞお気をつけてお越しくださいませ。
+
+{statement_ja}
 
 {cancel_ja}
 
@@ -3258,7 +3312,7 @@ class Handler(
             self.wfile.write(content)
             return
 
-        if p in ("/attribution.js", "/web-checkout.js", "/guest-passkeys.js", "/guest-passkeys.css", "/free-flow-menu.css"):
+        if p in ("/statement-pdf.js", "/attribution.js", "/web-checkout.js", "/guest-passkeys.js", "/guest-passkeys.css", "/free-flow-menu.css"):
             b = (BASE / "public" / p[1:]).read_bytes()
             self.send_response(200)
             mime = "text/css" if p.endswith(".css") else "application/javascript"
@@ -3405,6 +3459,8 @@ class Handler(
             approval_configured = bool(refunds.approval_owner(c) and os.getenv("LINE_CHANNEL_SECRET") and os.getenv("LINE_CHANNEL_ACCESS_TOKEN"))
             c.close()
             return self.send_json({"refunds": rows, "action_required_count": refunds.action_required_count(rows), "guide": refunds.GUIDE, "approval_configured": approval_configured}, 200, {"Cache-Control": "no-store"})
+        if p == "/payment-statement":
+            return self.send_html((BASE / "public" / "payment-statement.html").read_text(encoding="utf-8"), loader=False)
         if p == "/cancel-reservation":
             return self.send_html((BASE / "public" / "cancel.html").read_text(encoding="utf-8"), loader=False)
         if p == "/loading-test":
@@ -3965,6 +4021,21 @@ class Handler(
         if gpt_reservations.handle_post(self, sys.modules[__name__], p):
             return
 
+        if p == "/api/public/payment-statement":
+            private = {"Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"}
+            if self.headers.get("Origin") != APP_BASE_URL or self.headers.get("Sec-Fetch-Site","same-origin") != "same-origin":
+                return self.send_json({"error":"invalid origin"},403,private)
+            try:
+                if not 0 < int(self.headers.get("Content-Length","0")) <= 1024:
+                    raise ValueError()
+                payload = self.read_json()
+                item = guest_statement(payload.get("token")) if isinstance(payload,dict) else None
+            except (ValueError,TypeError,UnicodeError):
+                item = None
+            if not item:
+                return self.send_json({"error":"unavailable"},404,private)
+            return self.send_json(item,200,private)
+
         checkout_match = re.fullmatch(r"/api/public/checkouts(?:/([0-9a-f]{32})/(pay|status|cancel|save-card)|/(lookup))?", p)
         if checkout_match:
             # Same-origin only; no third-party POSTs or cross-origin fallback.
@@ -3992,7 +4063,21 @@ class Handler(
                     result = web_checkout.abandon(sys.modules[__name__], sid, data.get("checkout_secret"))
                 else:
                     result = web_checkout.status(sys.modules[__name__], sid, data.get("checkout_secret"))
-                return self.send_json(result)
+                if isinstance(result, dict) and result.get("state") == "PAID" and result.get("reservation_id"):
+                    # Only the holder of the original checkout secret may obtain this read-only link.
+                    try:
+                        db = con()
+                        try:
+                            paid = web_checkout.get_session(db, result["id"], data.get("checkout_secret"))
+                            if paid["state"] == "PAID" and paid["reservation_id"] == result["reservation_id"]:
+                                booked = db.execute("SELECT * FROM reservations WHERE id=?", (paid["reservation_id"],)).fetchone()
+                                if booked and statement_paid(booked) and ADMIN_TOKEN:
+                                    result["statement_token"] = statement_token(booked)
+                        finally:
+                            db.close()
+                    except (sqlite3.Error, KeyError, web_checkout.CheckoutError):
+                        pass  # A statement lookup must not interrupt payment confirmation.
+                return self.send_json(result, 200, {"Cache-Control":"no-store"})
             except web_checkout.CheckoutError as exc:
                 return self.send_json({"error":str(exc)}, exc.status)
             except booking_blocks.BookingBlocked as exc:

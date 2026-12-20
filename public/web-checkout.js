@@ -99,6 +99,14 @@
       q('[data-card]').hidden=true; q('[data-pay]').hidden=true;
       q('h2').textContent=t('ご予約が確定しました','Your reservation is confirmed');
       message(t('決済が完了しました。予約番号：','Payment completed. Reservation reference: ')+result.reservation_id+t('。確認メールをお送りします。','. We will send a confirmation email.'));
+      if(result.statement_token){
+        const statement=q('[data-statement]')||document.createElement('a');
+        statement.setAttribute('data-statement','');
+        statement.href='/payment-statement#'+result.statement_token;
+        statement.target='_blank';statement.rel='noopener noreferrer';
+        statement.textContent=t('支払明細書発行（PDF）','Download payment statement (PDF)');
+        q('[data-message]').after(statement);
+      }
       if (pending && window.TsukiyaPasskeySetup && !cardAccount) {
         const {email, phone} = pending;
         enrollButton.hidden = false;

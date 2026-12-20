@@ -1,0 +1,41 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<title>支払明細書｜西天満 つきや</title>
+<style>
+body{background:#f6f4ef;color:#182d38;font:16px/1.8 system-ui;margin:0}
+main{max-width:480px;margin:8vh auto;padding:32px 24px;background:white;border-top:3px solid #906b38}
+header{color:#825f2d;letter-spacing:.16em}h1{font:30px serif;margin:28px 0 6px}
+small{display:block;color:#54636a;line-height:1.6}
+button,a{display:block;border:0;border-radius:5px;padding:16px;background:#182d38;color:white;text-align:center;font-size:16px;width:100%;box-sizing:border-box;margin-top:24px}
+button:disabled{opacity:.55}#notice{white-space:pre-line}a[hidden]{display:none}
+</style></head><body><main>
+<header>西天満 つきや</header><h1>支払明細書</h1><small>Payment statement · A4 PDF</small>
+<p>予約時にお支払いいただいたお料理代の明細です。ご来店後もこのページから発行できます。</p>
+<small>Download a statement for your prepaid meal, even after your visit. Additional orders at the restaurant are excluded.</small>
+<button id="issue" type="button">支払明細書発行（PDF）<br>Download PDF</button>
+<p id="notice" role="status"></p><a id="open" hidden target="_blank" rel="noopener noreferrer">PDFを開く / Open PDF</a>
+<small>iPhoneではPDFを開き、共有メニューから「ファイルに保存」を選べます。</small>
+</main><script src="/statement-pdf.js"></script><script>
+const token=location.hash.slice(1);
+history.replaceState(null,'',location.pathname);
+const issue=document.getElementById('issue'),notice=document.getElementById('notice'),preview=document.getElementById('open');
+issue.onclick=async()=>{
+  issue.disabled=true;
+  notice.textContent='入金記録を確認しています… / Checking payment…';
+  if(!preview.hidden){URL.revokeObjectURL(preview.href);preview.hidden=true;preview.removeAttribute('href')}
+  try{
+    const response=await fetch('/api/public/payment-statement',{method:'POST',cache:'no-store',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+    if(!response.ok)throw Error();
+    const r=await response.json();
+    preview.href=URL.createObjectURL(statementPdf(r));
+    preview.hidden=false;
+    const link=document.createElement('a');
+    link.href=preview.href;link.download='西天満つきや_支払明細書_'+r.id+'.pdf';
+    document.body.append(link);link.click();link.remove();
+    notice.textContent='明細書を作成しました。保存されない場合は下のボタンから開いてください。\nIf the download did not start, open the PDF below.';
+  }catch(e){
+    notice.textContent='発行できませんでした。最新の予約確定メールのリンクを開き直してください。解決しない場合は店舗へお問い合わせください。\nPlease reopen the latest confirmation link or contact the restaurant.';
+  }finally{issue.disabled=false}
+};
+</script></body></html>
