@@ -81,6 +81,12 @@ def text_message(text, menu=True):
 
 
 def enqueue(c, user, messages, channel='customer', kind='reply', reservation_id=None):
+    if channel == 'owner':
+        import line_delivery
+        if user == line_delivery.TARGET:
+            user = setting(c, 'owner')
+            if not owner_notifications.OWNER_ID.fullmatch(user or ''):
+                raise RuntimeError('朝倉様の業務通知先が未設定です')
     if user.startswith('ig:') and channel == 'customer':
         channel = 'instagram'
     key = str(uuid.uuid4())
@@ -505,6 +511,15 @@ def deliver(db):
             for row in rows:
                 current = c.execute('SELECT state FROM concierge_outbox WHERE id=?', (row['id'],)).fetchone()
                 if not current or current['state'] != 'pending':
+                    continue
+                import line_delivery
+                if row['channel'] == 'owner' and row['user_id'] == line_delivery.TARGET:
+                    owner = setting(c, 'owner')
+                    with c:
+                        if not owner_notifications.OWNER_ID.fullmatch(owner or ''):
+                            c.execute("UPDATE concierge_outbox SET next_try=? WHERE id=?", (time.time()+60,row['id']))
+                        else:
+                            c.execute("UPDATE concierge_outbox SET user_id=? WHERE id=?", (owner,row['id']))
                     continue
                 if row['kind'] == 'accounting-booking-confirmed':
                     import accounting_booking_notices

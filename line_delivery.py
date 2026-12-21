@@ -276,7 +276,6 @@ def message(db, day, base_url=None):
         date_label = f'{date.year}年{date.month}月{date.day}日（{"月火水木金土日"[date.weekday()]}）'
         lines = ['おはようございます。', date_label, '本日のご予約状況をお伝え致します。', '',
                  f'合計{len(rows)}組・{sum(r["party_size"] for r in rows)}名']
-        lines.extend(['', new_booking_summary(c, day)])
         details = [briefing_requests(r) for r in rows]
         items = [item for item in ('花束', 'ケーキ') if any(item in requested for requested, _ in details)]
         if items:
@@ -293,57 +292,12 @@ def message(db, day, base_url=None):
                 payment = '事前決済未完了'
             lines.append('＊' + payment)
             lines.extend('＊' + note for note in notes)
-        if base_url:
-            import supplies
-            request = supplies.briefing_request(db, day, base_url)
-            if request:
-                lines.extend(['', request])
-        if day == '2026-10-21' and base_url:
-            import supplies
-            access = supplies.connect(db)
-            try:
-                with access:
-                    supply_link = supplies.new_link(access, base_url, page='supplies')
-                    drink_link = supplies.new_link(access, base_url, page='drinks')
-                    # Owner-requested pinned inventory links: valid until revoked
-                    # by removing their hashes; regular links still expire in 8 days.
-                    for link in (supply_link, drink_link):
-                        token = link.split('#access=', 1)[1]
-                        access.execute('UPDATE supply_access SET expires=? WHERE hash=?',
-                                       (253402300799, hashlib.sha256(token.encode()).hexdigest()))
-            finally:
-                access.close()
-            capacity_link = drink_link.replace('/drinks#', '/drink-capacity#')
-            lines.extend(['', '【やまもとさんへの依頼事項①｜シフトLINE連携】',
-                'シフトLINE連携を完了させてください。前回の連携画面は有効期限が切れているため、本日出勤の際に、新しく発行したQRコードを読み取り、登録を完了してください。',
-                '', '【やまもとさんへの依頼事項②｜在庫表のアナウンス固定】',
-                '備品在庫表・酒類在庫表をいつでも開けるよう、このメッセージを長押しし「アナウンス」でグループ上部に固定してください。今後は固定したリンクから直接開いてご利用ください。利用のたびに「備品」「酒類」と投稿する必要はありません。',
-                '', '備品在庫表：', supply_link,
-                '本店・別邸を選び、在庫を入力・確認してください。',
-                '', '酒類在庫表：', drink_link,
-                '本店・別邸を選び、未開封本数・開封残を入力して「朝倉へ在庫送信」を押してください。',
-                '上記は継続利用できる固定用リンクです。経理グループ内でご利用ください。',
-                '', '【酒類・飲料の容量確認のお願い】',
-                '本店・別邸の各商品の容器容量と1杯あたりの提供量を、下の入力フォームに入力して保存してください。',
-                '容量・提供量入力フォーム：', capacity_link,
-                '入力者名と店舗を選び、容量・提供量をmlで入力してください。瓶・缶をそのまま提供する商品は「1本・1缶をそのまま提供」を選んでください。分からない欄は空欄で保存できます。',
-                'オールイン提供分の機会損失（通常売価換算の参考額）の試算に使用します。',
-                '', '顧客管理から名刺撮影し登録を進めて下さい'])
-        if day == '2026-10-22':
-            lines.extend([
-                '',
-                '【やまもとさんへの依頼事項｜シフトLINE連携】',
-                'シフトLINE連携を完了させてください。前回の連携画面は有効期限が切れているため、本日出勤の際に、新しく発行したQRコードを読み取り、登録を完了してください。',
-                '',
-                '皆さんへの依頼事項',
-                '顧客管理から名刺撮影し登録を進めて下さい',
-            ])
         text = '\n'.join(lines)
         if len(text.encode('utf-16-le')) // 2 > 4900:
             raise RuntimeError('リクエストが多いため予約表を確認してください')
         if day == '2026-10-21':
             return {'type': 'text', 'text': text}
-        return line_bot.inventory_mention(c, text)
+        return {'type': 'text', 'text': text}
     finally:
         c.close()
 
@@ -360,6 +314,8 @@ def printable_message(db, day, base_url):
 def resend_briefing(db, day=None, charts=None, printable=None):
     """Explicit correction: one text-only resend per day and exact payload."""
     day = day or datetime.now(JST).date().isoformat()
+    if day != datetime.now(JST).date().isoformat():
+        raise RuntimeError('経理への配信は当日分のみです')
     with LOCK:
         c = connect(db)
         try:
@@ -413,8 +369,25 @@ def push_briefing_payload(payload, retry_key):
         api('message/push', {**payload, 'messages': messages[offset:offset+5]}, key)
 
 
+def queue_private_briefing(c, db, day, base_url):
+    import concierge, supplies, owner_notifications
+    owner = concierge.setting(c, 'owner')
+    if not owner_notifications.OWNER_ID.fullmatch(owner or ''):
+        raise RuntimeError('朝倉様の業務通知先が未設定です')
+    messages = [{'type':'text', 'text':new_booking_summary(c, day)}]
+    request = supplies.briefing_request(db, day, base_url)
+    if request:
+        messages.append({'type':'text', 'text':request.replace('経理LINEの皆様、', '')})
+    messages.extend(bank_transfer.accounting_digest(db, base_url))
+    messages.extend(refunds.accounting_digest(db, base_url))
+    for i in range(0, len(messages), 5):
+        concierge.enqueue(c, owner, messages[i:i+5], channel='owner', kind='owner-briefing')
+
+
 def deliver(db, port, admin, base_url, day=None):
     day = day or datetime.now(JST).date().isoformat()
+    if day != datetime.now(JST).date().isoformat():
+        raise RuntimeError('経理への配信は当日分のみです')
     if not base_url.startswith('https://') or not admin:
         raise RuntimeError('公開URLまたは管理認証が未設定です')
     with LOCK:
@@ -435,14 +408,19 @@ def deliver(db, port, admin, base_url, day=None):
                     payload = json.loads(row['payload'])
                 else:
                     api('info')  # Validate token before generating the screenshot.
-                    payload = {'to':TARGET,'messages':briefing_text_messages(db,day,base_url) + [capture(db,day,port,admin,base_url,session) for session in BRIEFING_SESSIONS] + [printable_message(db,day,base_url)] + bank_transfer.accounting_digest(db,base_url) + refunds.accounting_digest(db,base_url)}
+                    payload = {'to':TARGET,'messages':briefing_text_messages(db,day,base_url) + [capture(db,day,port,admin,base_url,session) for session in BRIEFING_SESSIONS] + [printable_message(db,day,base_url)]}
+                    queue_private_briefing(c, db, day, base_url)
+                    payload['list_only'] = True
                     c.execute("UPDATE line_deliveries SET payload=?,state='READY',updated=? WHERE day=?", (json.dumps(payload),time.time(),day))
                     c.commit()
+                if not payload.pop('list_only', False):
+                    raise RuntimeError('旧形式の配信を停止しました。送信履歴を確認してください')
                 push_briefing_payload(payload,row['retry_key'])
                 c.execute("UPDATE line_deliveries SET state='SENT',error=NULL WHERE day=?", (day,))
                 c.commit()
                 return {'ok':True}
             except Exception as e:
+                c.rollback()
                 # Never include API response bodies, tokens, URLs or customer data in errors.
                 error = str(e) if isinstance(e, RuntimeError) else type(e).__name__
                 c.execute("UPDATE line_deliveries SET state='ERROR',error=? WHERE day=?", (error[:200],day))

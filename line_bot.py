@@ -63,10 +63,13 @@ def guest_qr_request(c, e, staff_ids, group, jobs):
     import guest_club,time
     expires=int(time.time())+600
     code=guest_club.token(c,'guest-qr','unused',600)
-    jobs.append((e['replyToken'],guest_club.URL+'#invite='+code,expires))
+    private = concierge.setting(c,'owner') if src.get('type')=='group' else None
+    if private is not None or src.get('type')=='group':
+        if not concierge.owner_notifications.OWNER_ID.fullmatch(private or ''):return True
+    jobs.append((e['replyToken'],guest_club.URL+'#invite='+code,expires,private))
     return True
 
-def guest_qr_reply(db, reply, url, expires):
+def guest_qr_reply(db, reply, url, expires, private=None):
     import line_delivery,logging
     try:
         image=guest_qr_image(db,url,expires)
@@ -75,7 +78,11 @@ def guest_qr_reply(db, reply, url, expires):
     except Exception:
         logging.error('Could not render guest invitation QR')
         messages=[dict(type='text',text='招待QRを作成できませんでした。管理画面のSMS招待をご利用ください。')]
-    try:line_delivery.api('message/reply',dict(replyToken=reply,messages=messages))
+    try:
+        if private:
+            line_delivery.api('message/push',dict(to=private,messages=messages))
+        else:
+            line_delivery.api('message/reply',dict(replyToken=reply,messages=messages))
     except Exception:logging.error('Guest QR reply failed')
 
 def tomorrow_list(c, event, staff_ids, group):

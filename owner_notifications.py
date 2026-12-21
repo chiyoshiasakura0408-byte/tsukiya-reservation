@@ -83,10 +83,10 @@ def schema(c):
 def queue(c):
     import concierge
     import accounting_booking_notices
-    accounting_booking_notices.queue(c)
     if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reservations'").fetchone():
         return
     if concierge.setting(c, 'owner_booking_notifications_enabled', '1') != '1':
+        accounting_booking_notices.queue(c)
         return
     # Preserve the already-authorized October 20 WEB backfill; future inserts
     # from PHONE, DIRECT, LINE, English, VIP, Square and imports use the trigger.
@@ -134,6 +134,9 @@ def queue(c):
         key = concierge.enqueue(c, owner, [concierge.text_message(body, False)],
                                 channel='owner', kind='owner-new-booking', reservation_id=r['id'])
         c.execute('INSERT INTO owner_booking_notices VALUES (?,?)', (r['id'], key))
+
+
+    accounting_booking_notices.queue(c)
 
 
 def _header(headers, key):
