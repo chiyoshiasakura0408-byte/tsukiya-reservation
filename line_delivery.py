@@ -251,7 +251,7 @@ def briefing_requests(row):
 
 
 
-def new_booking_summary(c, day):
+def briefing_window(c, day):
     """Count registrations since the previous daily briefing snapshot (JST)."""
     end = datetime.now(JST)
     previous = c.execute(
@@ -259,6 +259,11 @@ def new_booking_summary(c, day):
         (day,)).fetchone()
     start = (datetime.fromtimestamp(previous['updated'], JST) if previous else
              datetime.strptime(day, '%Y-%m-%d').replace(tzinfo=JST, hour=9) - timedelta(days=1))
+    return start, end
+
+
+def new_booking_summary(c, day):
+    start, end = briefing_window(c, day)
     count = c.execute("""SELECT COUNT(*) FROM reservations
         WHERE julianday(created_at)>julianday(?) AND julianday(created_at)<=julianday(?)
         AND status!='CANCELLED'
@@ -369,19 +374,40 @@ def push_briefing_payload(payload, retry_key):
         api('message/push', {**payload, 'messages': messages[offset:offset+5]}, key)
 
 
-def queue_private_briefing(c, db, day, base_url):
-    import concierge, supplies, owner_notifications
-    owner = concierge.setting(c, 'owner')
-    if not owner_notifications.OWNER_ID.fullmatch(owner or ''):
-        raise RuntimeError('朝倉様の業務通知先が未設定です')
-    messages = [{'type':'text', 'text':new_booking_summary(c, day)}]
-    request = supplies.briefing_request(db, day, base_url)
-    if request:
-        messages.append({'type':'text', 'text':request.replace('経理LINEの皆様、', '')})
+def operations_summary(c, day):
+    # Only summarize operational events. Never forward free-form LINE text.
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE name='concierge_outbox'").fetchone():
+        return ''
+    start, end = briefing_window(c, day)
+    labels = ('予約変更成功','人数変更成功','予約取消成功','予約への追記完了',
+              '予約未処理','予約処理失敗','予約への追記未反映','追記未反映',
+              '電話予約・請求要確認','電話予約・請求発行済み','お客様へ未送信')
+    counts = dict.fromkeys(labels, 0)
+    for row in c.execute("""SELECT payload FROM concierge_outbox
+            WHERE channel='owner' AND kind='line-booking' AND state!='cancelled'
+            AND created>? AND created<=?""", (start.timestamp(), end.timestamp())):
+        try:
+            text = json.loads(row[0])[0]['text']
+        except (ValueError, TypeError, KeyError, IndexError):
+            continue
+        for label in labels:
+            if isinstance(text, str) and text.startswith('【' + label + '】'):
+                counts[label] += 1
+                break
+    items = [f'{label}　{n}件' for label,n in counts.items() if n]
+    return '\n'.join(['【予約管理・前回配信以降の業務通知】'] + items) if items else ''
+
+
+def accounting_briefing(c, db, day, base_url):
+    import supplies
+    parts = [new_booking_summary(c, day), operations_summary(c, day)]
+    messages = [{'type':'text','text':'\n\n'.join(filter(None, parts))}]
     messages.extend(bank_transfer.accounting_digest(db, base_url))
     messages.extend(refunds.accounting_digest(db, base_url))
-    for i in range(0, len(messages), 5):
-        concierge.enqueue(c, owner, messages[i:i+5], channel='owner', kind='owner-briefing')
+    request = supplies.briefing_request(db, day, base_url)
+    if request:
+        messages.append({'type':'text','text':request})
+    return messages
 
 
 def deliver(db, port, admin, base_url, day=None):
@@ -409,11 +435,11 @@ def deliver(db, port, admin, base_url, day=None):
                 else:
                     api('info')  # Validate token before generating the screenshot.
                     payload = {'to':TARGET,'messages':briefing_text_messages(db,day,base_url) + [capture(db,day,port,admin,base_url,session) for session in BRIEFING_SESSIONS] + [printable_message(db,day,base_url)]}
-                    queue_private_briefing(c, db, day, base_url)
-                    payload['list_only'] = True
+                    payload['messages'].extend(accounting_briefing(c, db, day, base_url))
+                    payload['daily_briefing_v2'] = True
                     c.execute("UPDATE line_deliveries SET payload=?,state='READY',updated=? WHERE day=?", (json.dumps(payload),time.time(),day))
                     c.commit()
-                if not payload.pop('list_only', False):
+                if not payload.pop('daily_briefing_v2', False):
                     raise RuntimeError('旧形式の配信を停止しました。送信履歴を確認してください')
                 push_briefing_payload(payload,row['retry_key'])
                 c.execute("UPDATE line_deliveries SET state='SENT',error=NULL WHERE day=?", (day,))
