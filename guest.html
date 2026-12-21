@@ -169,7 +169,7 @@ const instagram=location.hash==='#instagram'
 function login(){
  signup(true);s=fresh();member={};page=-1
  app.innerHTML=card(`<div class="tag">PRIVATE GUEST</div><h2>${invite?'同伴予約へのご招待':instagram?'同伴予約の利用申請':'同伴予約・本人確認'}</h2>
- <p>${invite?'ホステス様限定のご招待です。店頭の招待QRは10分以内にご本人の番号でSMS認証してください。SMS招待の方は招待を受け取った番号をご入力ください。':'承認済みの会員様専用です。初めての方は店舗の招待SMSまたは会員様の紹介リンクをご利用ください。'}<br>登録済みの方は同じ番号でSMS認証すると会員情報を引き継げます。</p>
+ <p>${invite?'ホステス様限定のご招待です。DM招待の方はご本人の携帯番号でSMS認証し、招待時の在籍店舗・源氏名をご入力ください。店頭の招待QRは10分以内にご本人の番号でSMS認証してください。SMS招待の方は招待を受け取った番号をご入力ください。':'承認済みの会員様専用です。初めての方は店舗の招待SMSまたは会員様の紹介リンクをご利用ください。'}<br>登録済みの方は同じ番号でSMS認証すると会員情報を引き継げます。</p>
  <form id="smsForm"><label>携帯電話番号<input name="mobile" type="tel" autocomplete="tel-national" placeholder="090-0000-0000" maxlength="16" required></label><button class="go">認証コードをSMSで受け取る</button></form>`)
  document.getElementById('smsForm').onsubmit=e=>{e.preventDefault();const mobile=e.target.elements.mobile.value
  guard(async()=>{const {challenge}=await request('sms',{mobile})

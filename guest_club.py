@@ -34,7 +34,9 @@ def member_guide(m):
         return '【極太客】\n予約可能期間と同時予約件数に上限はございません。同日複数件・当日のご予約も、空席がある限り開始時刻まで承ります。\n\n【キャンセルと降格】'+GUIDE.split('【キャンセルと降格】')[1]
     if gl.rank(m)==4:
         return GUIDE.replace('2週間先（14日先）','60日先').replace('同時に1件','同時に5件').replace('「細客」','「太客会員」').replace('次のランクまでの目安は「会員情報」でご確認ください。','')
-    return GUIDE.replace('「細客」', '「'+gl.RANK[gl.rank(m)]+'」')
+    rank=gl.rank(m)
+    days,limit=BENEFITS[rank]
+    return GUIDE.replace('「細客」', '「'+gl.RANK[rank]+'」').replace('2週間先（14日先）',f'{days}日先').replace('同時に1件',f'同時に{limit}件')
 
 def welcome_line(c,p):
     row=get(c,"""SELECT m.guest_uid,m.credit,m.premium FROM gc_member m JOIN gc_welcome w ON m.phone=w.phone
@@ -570,9 +572,41 @@ def operate(app,c,p,x,a,admin,via_line=False):
     else:raise ValueError('操作を確認してください。')
     return info(c,p,x.get('rid'))
 
+# Single-use DM invitation. Only digests are stored; the URL stays private.
+DM_B_INVITES = {
+    'e61898b8484fc6e63c1d508560ccb72d4793298cb0c42e0e2a514448ffa3e632': ('6a990928d5a1485ebec80b43e266f0f1f4322be7e4d09dc63bc6419d28fbbdca', datetime(2026,12,30,tzinfo=JST).timestamp())
+}
+
+def dm_name(value):
+    import unicodedata
+    text=unicodedata.normalize('NFKC',value).lower()
+    return ''.join(chr(ord(ch)-96) if 'ァ'<=ch<='ヶ' else ch for ch in text if not ch.isspace() and ch!='・')
+
+def dm_match(code,shop,nickname):
+    entry=DM_B_INVITES.get(digest(code))
+    return entry and hmac.compare_digest(entry[0],digest(code+'|'+dm_name(shop)+'|'+dm_name(nickname)))
+
+def bind_dm(c,p,code,entry):
+    # Called inside the SMS verification transaction (BEGIN IMMEDIATE).
+    ident=digest(code)
+    check(time.time()<entry[1],'招待期限が過ぎています。')
+    existing=lookup(c,'staff-invite',code)
+    if existing:
+        check(existing['value']==p,'この招待は使用済みです。')
+        return
+    m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
+    if m:
+        check(not blocked(m) and m['approval']=='pending' and dm_match(code,m['shop'],m['nickname']),'登録状況を店舗へご確認ください。')
+    c.execute('CREATE TABLE IF NOT EXISTS gc_dm_claim(id TEXT PRIMARY KEY, claimed REAL)')
+    c.execute('INSERT OR IGNORE INTO gc_dm_claim VALUES(?,?)',(ident,time.time()))
+    check(c.execute('SELECT changes()').fetchone()[0],'この招待は使用済みです。')
+    c.execute("INSERT INTO gc_token VALUES(?,'staff-invite',?,?,3)",(ident,p,entry[1]))
+
 def bind_qr(c,p,x):
     if not x.get('invite'):return
     code=clean(x['invite'],64)
+    entry=DM_B_INVITES.get(digest(code))
+    if entry:return bind_dm(c,p,code,entry)
     qr=lookup(c,'guest-qr',code)
     if not qr:return
     m=get(c,'SELECT * FROM gc_member WHERE phone=?',p)
@@ -595,8 +629,11 @@ def apply_invite(c,p,x,result):
     if result.get('approval')=='pending':
         c.execute("UPDATE gc_member SET approval='approved' WHERE phone=? AND approval='pending' AND absent=0 AND late<2",(p,))
         if c.execute('SELECT changes()').fetchone()[0]:
-            # staff-invite variants: 0 ordinary SMS, 1 QR, 2 special SMS
-            if invite['tries']==2:
+            # staff-invite variants: 0 ordinary SMS, 1 QR, 2 special SMS, 3 B-rank DM
+            if invite['tries']==3:
+                c.execute('UPDATE gc_member SET credit=max(credit,?) WHERE phone=?',(UNIT,p))
+                c.execute("INSERT OR IGNORE INTO gc_origin(phone,source) VALUES(?,'店舗DM招待（B指名）')",(p,))
+            elif invite['tries']==2:
                 c.execute('UPDATE gc_member SET credit=max(credit,?) WHERE phone=?',(10*UNIT,p))
             c.execute('INSERT OR IGNORE INTO gc_welcome(phone) VALUES(?)',(p,))
             welcome_line(c,p)
@@ -723,6 +760,8 @@ def handle(h,app):
                     if a=='register':
                         invite=lookup(c,'staff-invite',clean(x.get('invite',''),64,False))
                         check(invite and invite['value']==session['value'],'この番号で有効な店舗招待が必要です。')
+                        if invite['tries']==3:
+                            check(dm_match(x['invite'],clean(x.get('shop'),40),clean(x.get('nickname'),24)),'在籍店舗・源氏名を招待時の表記でご入力ください。')
                     result=operate(app,c,session['value'],x,a,False)
                     if a=='register':
                         result=apply_invite(c,session['value'],x,result)
