@@ -574,7 +574,7 @@ def operate(app,c,p,x,a,admin,via_line=False):
 
 # Single-use DM invitation. Only digests are stored; the URL stays private.
 DM_B_INVITES = {
-    'd81227a296ea0ab75e1dcbee0a949abae256865c74af903c47eb168df858a58a': ('d1fd03dcf1f8dca0ef9c2844d5496b2a6040c0a9d149c095177e96e3fb988d91', datetime(2026,12,30,tzinfo=JST).timestamp()),
+    '41cb5ac22727ea704e10107bce448593cdae3626f0462b463b692e25a9076bc9': ('f95fdca8d0d0c5ac7b98ff63ea92b38703c98b31fd805a528db5ae6096ff3bf8', datetime(2026,12,30,tzinfo=JST).timestamp()),
     'e61898b8484fc6e63c1d508560ccb72d4793298cb0c42e0e2a514448ffa3e632': ('6a990928d5a1485ebec80b43e266f0f1f4322be7e4d09dc63bc6419d28fbbdca', datetime(2026,12,30,tzinfo=JST).timestamp())
 }
 
