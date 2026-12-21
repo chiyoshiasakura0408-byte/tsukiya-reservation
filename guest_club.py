@@ -322,10 +322,12 @@ def notify_reviews(app):
             if not job:return
             c.execute('UPDATE gc_reviews SET due=? WHERE k=?',(time.time()+300,job['k']))
         mid=job['mid']
-        if not get(c,"SELECT 1 FROM line_sources WHERE source_id=? AND source_type='group' AND active=1",line.TARGET):
-            raise RuntimeError('業務LINE未接続')
+        import concierge, owner_notifications
+        owner = concierge.setting(c, 'owner')
+        if not owner_notifications.OWNER_ID.fullmatch(owner or ''):
+            raise RuntimeError('朝倉様の業務通知先が未設定です')
         msg=f"【極太客・店舗承認待ち】会員 #{mid}\n直近12か月の来店・利用額・キャンセル条件を満たしました。\n利用状況データ → 会員管理でご確認ください。\n"+URL.rsplit('/',1)[0]+'/reservations'
-        line.api('message/push',{'to':line.TARGET,'messages':[dict(type='text',text=msg)]},job['k'])
+        line.api('message/push',{'to':owner,'messages':[dict(type='text',text=msg)]},job['k'])
         with c:c.execute('UPDATE gc_reviews SET sent=1 WHERE k=?',(job['k'],))
 
 def queue_application_alerts(c):
