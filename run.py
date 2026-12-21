@@ -2216,11 +2216,13 @@ def process_time_notices():
 
 
 def change_direct_time(c, rid, data):
-    """Change the start time of a confirmed regular reservation."""
+    """Change the start time of a confirmed reservation, retaining its duration and seat."""
     r = c.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
     if not r:
         raise ValueError("予約が見つかりません")
-    if r["status"] != "CONFIRMED" or r["vip_through"] or r["special_meal_count"] is not None:
+    special = r["special_meal_count"] is not None
+    if r["status"] != "CONFIRMED" or r["vip_through"] or (
+            special and (r["source"] != "DIRECT" or r["seating_area"] not in ROOMS)):
         raise ValueError("この予約は時刻変更の対象外です")
     if data.get("expected_visit_at") != r["visit_at"]:
         raise ValueError("予約が更新されています。再読み込みしてください")
@@ -2229,6 +2231,8 @@ def change_direct_time(c, rid, data):
         raise ValueError("時刻を確認してください")
     day = data.get("date", r["visit_at"][:10])
     moving = day != r["visit_at"][:10]
+    if special and moving:
+        raise ValueError("特別枠は同日内の時間変更のみ可能です")
     if moving:
         if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
             raise ValueError("来店日を確認してください")
@@ -2242,7 +2246,14 @@ def change_direct_time(c, rid, data):
     if parse_dt(visit) <= datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None):
         raise ValueError("過去の時刻には変更できません")
     rnd = (1 if clock == "18:00" else 2) if r["seating_area"] == "COUNTER" else None
-    ok, message = availability_check(c, r["seating_area"], visit, r["party_size"], rnd, int(r["duration_minutes"] or 150), rid)
+    duration = int(r["duration_minutes"] or 150)
+    if special:
+        end = parse_dt(visit) + timedelta(minutes=duration)
+        if duration <= 0 or end.date() != parse_dt(visit).date() or special_slot_duration(visit, end.strftime("%H:%M")) != duration:
+            raise ValueError("利用時間を維持できる開始時刻を指定してください")
+    ok, message = availability_check(c, r["seating_area"], visit, r["party_size"], rnd, duration, rid,
+                                     special_slot=special, allow_room_exception=special,
+                                     private3_table=r["private3_table"])
     if not ok:
         raise ValueError(message)
     if parse_dt(visit) != parse_dt(r["visit_at"]):
@@ -2251,6 +2262,8 @@ def change_direct_time(c, rid, data):
             return {"ok": True, "visit_at": visit, "notification": "来店日を変更しました。お客様への通知は送信していません。"}
         note = (r["guest_note"] or "") + "\n【開始時刻変更】" + r["visit_at"] + " → " + visit
         c.execute("UPDATE reservations SET visit_at=?,counter_round=?,guest_note=?,updated_at=? WHERE id=?", (visit, rnd, note, now_iso(), rid))
+        if special:
+            return {"ok": True, "visit_at": visit, "notification": "時間を変更しました。お客様への通知は送信していません。"}
         return {"ok": True, "visit_at": visit, "notice_ids": queue_time_notice(c, r, visit)}
     return {"ok": True, "visit_at": visit, "notification": "同じ時刻のため変更はありません。"}
 
