@@ -111,7 +111,7 @@
     const credential = await navigator.credentials.get({publicKey: options});
     const result = await api('login', {ticket, credential: credentialJSON(credential, false), forget});
     if (forget) {
-      window.TsukiyaGuestCards = null;
+      clearAutofill();
       status(t('パスキーを解除しました。', 'Your passkey was removed.'));
       return;
     }
@@ -120,6 +120,7 @@
       guest_name: result.guest_name, email: result.email, phone: result.phone
     } : null;
     if (window.TsukiyaGuestCards) window.dispatchEvent(new Event('tsukiya-passkey-card-verified'));
+    reviewParty(result);
     filled = {};
     for (const name of names) {
       const field = booking.elements[name];
@@ -131,7 +132,27 @@
     status(t('登録情報を入力しました。内容をご確認ください。', 'Your saved details have been filled in. Please review them.'));
     focusBooking();
   }
+  function reviewParty(result){
+    booking.querySelector('[data-diet-check]')?.remove();
+    const group=document.createElement('fieldset');
+    group.dataset.dietCheck='';
+    const legend=document.createElement('legend');
+    legend.textContent=t('今回のご確認','Please review for this visit');
+    group.append(legend);
+    if(result.previous_party&&result.previous_venue){
+      const venue=result.previous_venue==='main'?t('本店','Main'):t('別邸','Annex');
+      const info=document.createElement('p');
+      info.textContent=t('登録時のご予約　','Registration booking · ')+venue+' · '+result.previous_party+t('名',' guests');
+      group.append(info);
+    }
+    const label=document.createElement('label'),box=document.createElement('input');
+    box.type='checkbox';box.required=true;
+    label.append(box,t('今回の皆様のアレルギー・苦手食材を確認し、該当する場合は下の備考欄に記入しました。','I have checked allergies and dietary restrictions for everyone and listed any in the notes below.'));
+    group.append(label);
+    booking.elements.guest_note.closest('label').before(group);
+  }
   function clearAutofill() {
+    booking.querySelector('[data-diet-check]')?.remove();
     window.TsukiyaGuestCards = null;
     for (const [name, value] of Object.entries(filled)) {
       if (booking.elements[name].value === value) booking.elements[name].value = '';
