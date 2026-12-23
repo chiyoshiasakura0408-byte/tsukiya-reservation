@@ -199,7 +199,7 @@ class CalendarSeats:
         slots=[datetime.fromisoformat((start+timedelta(days=i)).isoformat()+'T'+t)
                for i in range(1,days+1) for t in TIMES]
         duration=timedelta(minutes=150)
-        for row in c.execute("""SELECT seating_area,visit_at,duration_minutes,vip_through,private3_table FROM reservations
+        for row in c.execute("""SELECT seating_area,visit_at,duration_minutes,vip_through,private3_table,party_size FROM reservations
               WHERE seating_area IN (?,?,?) AND status IN (?,?,?,?) AND substr(visit_at,1,10)<=?
               AND (substr(visit_at,1,10)>=? OR duration_minutes>1440)""",(*app.ROOMS,*active,hi,lo)):
             begin,minutes=app.private_reservation_window(row)
@@ -208,6 +208,7 @@ class CalendarSeats:
             for at in slots[bisect_right(slots,begin-duration):bisect_left(slots,end)]:
                 key=(row['seating_area'],at.isoformat(timespec='minutes'))
                 self.busy.add(key)
+                if key[0]=='PRIVATE1' and row['party_size']>=5:self.busy.add(('PRIVATE2',key[1]))
                 if key[0]=='PRIVATE3':self.tables.add((key,row['private3_table']))
 
     def counter(self,at,n):

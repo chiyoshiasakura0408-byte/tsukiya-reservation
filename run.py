@@ -1726,11 +1726,11 @@ def availability_check(
                 visit_at,
                 duration_minutes, vip_through, private3_table
             FROM reservations
-            WHERE seating_area=?
+            WHERE (seating_area=? OR (?='PRIVATE2' AND seating_area='PRIVATE1' AND party_size>=5))
             AND status IN (?,?,?,?)
             """,
             (
-                seating_area,
+                seating_area, seating_area,
                 *active
             )
         ).fetchall()
@@ -2044,7 +2044,9 @@ def change_private_rooms_together(c, rid, data):
         if parse_dt(row["visit_at"]) <= now:
             raise ValueError("過去の予約は変更できません")
         area, table = change.get("seating_area"), change.get("private3_table")
-        if area not in ROOMS or (table is not None and
+        if area == "PRIVATE12" and (table is not None or not 5 <= row["party_size"] <= 8):
+            raise ValueError("連結席は5〜8名です")
+        if area != "PRIVATE12" and area not in ROOMS or (table is not None and
                 (area != "PRIVATE3" or type(table) is not int or table not in (1, 2) or row["vip_through"])):
             raise ValueError(f"{row['guest_name']}様の移動先を確認してください")
         if (area, table) != (row["seating_area"], row["private3_table"]):
@@ -2056,15 +2058,19 @@ def change_private_rooms_together(c, rid, data):
     if not plan:
         raise ValueError("移動先を変更した予約がありません")
     moving = {row["id"] for row, *_ in plan}
+    def rooms(area):
+        return ("PRIVATE1", "PRIVATE2") if area == "PRIVATE12" else (area,)
     for index, (row, area, table, start, duration) in enumerate(plan):
-        ok, reason = availability_check(
-            c, area, start.isoformat(timespec="minutes"), row["party_size"], None, duration,
-            special_slot=True, private3_table=table, exclude_ids=moving,
-        )
-        if not ok:
-            raise ValueError(f"{row['guest_name']}様の移動先を確保できません。{reason}")
+        for room in rooms(area):
+            ok, reason = availability_check(
+                c, room, start.isoformat(timespec="minutes"),
+                4 if area == "PRIVATE12" else row["party_size"], None, duration,
+                special_slot=True, private3_table=table, exclude_ids=moving,
+            )
+            if not ok:
+                raise ValueError(f"{row['guest_name']}様の移動先を確保できません。{reason}")
         for other, other_area, other_table, other_start, other_duration in plan[:index]:
-            shared_seat = area == other_area and (table is None or other_table is None or table == other_table)
+            shared_seat = set(rooms(area)).intersection(rooms(other_area)) and (table is None or other_table is None or table == other_table)
             if (shared_seat and start < other_start + timedelta(minutes=other_duration)
                     and other_start < start + timedelta(minutes=duration)):
                 raise ValueError(f"{row['guest_name']}様と{other['guest_name']}様の移動先が同じ時間帯に重なっています")
@@ -2072,7 +2078,7 @@ def change_private_rooms_together(c, rid, data):
         ts = now_iso()
         c.executemany(
             "UPDATE reservations SET seating_area=?,private3_table=?,updated_at=? WHERE id=?",
-            [(area, table, ts, row["id"]) for row, area, table, _, _ in plan],
+            [(rooms(area)[0], table, ts, row["id"]) for row, area, table, _, _ in plan],
         )
     return {"ok": True, "changed": len(plan)}
 
