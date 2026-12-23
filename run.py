@@ -3740,8 +3740,13 @@ class Handler(
             if SESSION_COOKIE + "=+" in self.headers.get("Cookie", ""):
                 return self.send_html('<meta charset="utf-8"><h1>30日間のログイン保持が有効です</h1><a href="/">管理画面へ</a>', loader=False)
             return self.send_html('<meta charset="utf-8"><h1>西天満 つきや</h1>'
-                '<form method="post" action="/api/remember-device">'
-                '<button type="submit">このブラウザで30日間ログインを保持</button></form>', loader=False)
+                '<button id="remember">このブラウザで30日間ログインを保持</button>'
+                '<p role="alert"></p><script>document.getElementById("remember").onclick=async function(){'
+                'this.disabled=true;try{const r=await fetch("/api/remember-device",{method:"POST",'
+                'credentials:"same-origin",headers:{"X-Tsukiya-Action":"remember-device"}});'
+                'if(r.ok && (await r.json()).ok){location.reload();return;}'
+                'document.querySelector("p").textContent="再認証が必要です";'
+                '}finally{this.disabled=false;}}</script>', loader=False)
 
         if p == "/login":
             if self.auth():
@@ -5127,7 +5132,8 @@ class Handler(
 
         if p == "/api/remember-device":
             if (self.headers.get_all("Origin") != ["https://tsukiya-reservation.onrender.com"]
-                    or self.headers.get("Sec-Fetch-Site") != "same-origin"
+                    or self.headers.get("X-Tsukiya-Action") != "remember-device"
+                    or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
                     or self.headers.get("x-admin-token") is not None
                     or SESSION_COOKIE + "=+" in self.headers.get("Cookie", "")
                     or not self.gpt_device_allowed() or not self.auth()):
