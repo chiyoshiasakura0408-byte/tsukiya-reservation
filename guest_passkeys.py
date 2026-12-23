@@ -331,6 +331,11 @@ def authenticate(app, db, origin, rp, secret, data, now):
                (assertion.new_sign_count, credential_id))
     result = {"guest_name": row["name"], "phone": row["phone"], "email": row["email"],
               "receipt_name": row["receipt_name"]}
+    previous = db.execute("SELECT seating_area,party_size FROM reservations WHERE id=?",
+                          (account["reservation_id"],)).fetchone()
+    if previous:
+        result["previous_venue"] = "main" if previous["seating_area"] == "COUNTER" else "annex"
+        result["previous_party"] = previous["party_size"]
     import guest_saved_cards
     if guest_saved_cards.enabled():
         guest_saved_cards.schema(db)
@@ -395,4 +400,4 @@ def handle_post(handler, app, path):
         status = 503
     if action in {"verify", "register-options", "register", "login-options", "login"}:
         print(f"guest-passkeys: {action} {status}", flush=True)
-    return handler.send_json(result if status == 200 else {"error": "verification unavailable"}, status)
+    return handler.send_json(result if status == 200 else {"error": "verification unavailable"}, status, {"Cache-Control":"no-store"})
