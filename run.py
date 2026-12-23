@@ -1,3 +1,4 @@
+import booking_upgrade
 import email_sms
 import web_checkout
 import guest_passkeys
@@ -333,6 +334,7 @@ def con():
 
     bank_transfer.schema(c)
     web_checkout.schema(c)
+    booking_upgrade.schema(c)
     wanted = {
         "payment_method": "TEXT NOT NULL DEFAULT 'CARD'",
         "payment_term_policy": "TEXT",
@@ -3864,6 +3866,12 @@ class Handler(
             # Older databases may not have either optional notification table yet.
             tables = {item[0] for item in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             by_id = {row["id"]: row for row in rows}
+            for rid, event in c.execute("SELECT reservation_id,event FROM checkout_steps"):
+                if rid in by_id:
+                    by_id[rid].setdefault("checkout_steps",[]).append(event)
+            for entry in c.execute("SELECT * FROM staff_transfers ORDER BY id DESC"):
+                if entry["reservation_id"] in by_id:
+                    by_id[entry["reservation_id"]].setdefault("transfer_history",[]).append(dict(entry))
             if "time_change_notices" in tables:
                 for rid, state in c.execute("SELECT reservation_id,state FROM time_change_notices WHERE channel='メール' ORDER BY id"):
                     if rid in by_id:
@@ -4086,6 +4094,8 @@ class Handler(
             self.close_connection = True
             return self.send_json({"error": "request too large"}, 413)
 
+        if p == "/api/public/waitlist":
+            return booking_upgrade.handle_wait(self,sys.modules[__name__])
         if p == "/webhooks/guest-line":
             import guest_line
             return guest_line.webhook(self, sys.modules[__name__])
@@ -4113,7 +4123,7 @@ class Handler(
                 return self.send_json({"error":"unavailable"},404,private)
             return self.send_json(item,200,private)
 
-        checkout_match = re.fullmatch(r"/api/public/checkouts(?:/([0-9a-f]{32})/(pay|status|cancel|save-card)|/(lookup))?", p)
+        checkout_match = re.fullmatch(r"/api/public/checkouts(?:/([0-9a-f]{32})/(pay|status|cancel|save-card|signal)|/(lookup))?", p)
         if checkout_match:
             # Same-origin only; no third-party POSTs or cross-origin fallback.
             origin = self.headers.get("Origin", "")
@@ -4134,6 +4144,8 @@ class Handler(
                     result = web_checkout.pay(sys.modules[__name__], sid, data.get("checkout_secret"), data.get("source_id"),
                                               card_grant=data.get("card_grant"), saved_card_id=data.get("saved_card_id"),
                                               store_card=data.get("store_card") is True)
+                elif action == "signal":
+                    result = booking_upgrade.signal(sys.modules[__name__], sid, data)
                 elif action == "save-card":
                     result = web_checkout.save_paid_card(sys.modules[__name__], sid, data.get("checkout_secret"), data.get("card_grant"))
                 elif action == "cancel":
@@ -4734,7 +4746,7 @@ class Handler(
             finally:
                 c.close()
 
-        time_change = re.fullmatch(r"/api/reservations/(\d+)/(time|party|room|room-swap|room-batch)", p)
+        time_change = re.fullmatch(r"/api/reservations/(\d+)/(time|party|room|room-swap|room-batch|transfer)", p)
         if time_change:
             if not self.auth():
                 return self.send_json({"error": "unauthorized"}, 401)
@@ -4746,13 +4758,14 @@ class Handler(
                 if not isinstance(data, dict):
                     raise ValueError("入力内容を確認してください")
                 c.execute("BEGIN IMMEDIATE")
-                result = {"time": change_direct_time, "party": change_direct_party, "room": change_direct_room,
+                result = {"transfer": lambda db, rid, payload: booking_upgrade.transfer(sys.modules[__name__],db,rid,payload),
+                          "time": change_direct_time, "party": change_direct_party, "room": change_direct_room,
                           "room-swap": swap_private_rooms, "room-batch": change_private_rooms_together}[time_change[2]](c, int(time_change[1]), data)
                 c.commit()
                 if "notice_ids" in result:
                     ids = result.pop("notice_ids")
                     states = [dispatch_time_notice(c, ident) for ident in ids]
-                    result["notification"] = "時間変更を保存しました。" + ("・".join(states) if states else "通知先が未登録です。お客様に直接ご連絡ください。")
+                    result["notification"] = ("振替を保存しました。" if time_change[2]=="transfer" else "時間変更を保存しました。") + ("・".join(states) if states else "通知先が未登録です。お客様に直接ご連絡ください。")
                 return self.send_json(result)
             except (ValueError, TypeError) as exc:
                 c.rollback()
@@ -6002,6 +6015,7 @@ if __name__ == "__main__":
     guest_club.init(sys.modules[__name__])
     threading.Thread(target=guest_club.loop, args=(sys.modules[__name__],), daemon=True).start()
     import memory_diagnostics
+    threading.Thread(target=booking_upgrade.vacancy_loop,args=(sys.modules[__name__],),daemon=True).start()
     memory_diagnostics.start(sys.modules[__name__])
     threading.Thread(target=guest_service.loop, args=(sys.modules[__name__],), daemon=True).start()
     threading.Thread(target=concierge.loop, args=(DB,), daemon=True).start()
