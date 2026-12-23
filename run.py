@@ -3213,6 +3213,23 @@ class Handler(
             raw.decode("utf-8")
         )
 
+    # Only the enrolled browser can opt in after normal staff authentication.
+    GPT_DEVICE_DIGEST = ""
+
+    def gpt_device_digest(self):
+        from http.cookies import SimpleCookie, CookieError
+        try:
+            device = SimpleCookie(self.headers.get("Cookie", "")).get("__Host-tsukiya-device")
+        except CookieError:
+            return ""
+        if not device or len(device.value) != 64 or not device.value.isascii():
+            return ""
+        return hashlib.sha256(device.value.encode()).hexdigest()
+
+    def gpt_device_allowed(self):
+        return bool(self.GPT_DEVICE_DIGEST and hmac.compare_digest(
+            self.gpt_device_digest(), self.GPT_DEVICE_DIGEST))
+
     def auth(self):
         if not ADMIN_TOKEN:
             return False
@@ -3231,6 +3248,8 @@ class Handler(
             try:
                 expiry, signature = value.split(".", 1)
                 if int(expiry) <= int(datetime.now(timezone.utc).timestamp()):
+                    return False
+                if expiry.startswith("+") and not self.gpt_device_allowed():
                     return False
                 expected = hmac.new(
                     ADMIN_TOKEN.encode(), staff_mfa.session_message(expiry), hashlib.sha256
@@ -3699,6 +3718,15 @@ class Handler(
             finally:
                 c.close()
 
+        if p == "/login-device" and not self.GPT_DEVICE_DIGEST:
+            import secrets
+            device = secrets.token_hex(32)
+            digest = hashlib.sha256(device.encode()).hexdigest()
+            return self.send_json({"device_fingerprint": digest}, headers={
+                "Set-Cookie": f"__Host-tsukiya-device={device}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=5184000",
+                "Cache-Control": "no-store"
+            })
+
         if p == "/login":
             if self.auth():
                 return self.redirect("/")
@@ -3706,6 +3734,12 @@ class Handler(
             page = f.read_text(encoding="utf-8")
             if staff_mfa.enabled():
                 page = page.replace('<fieldset id="staff-mfa" hidden disabled>', '<fieldset id="staff-mfa">', 1)
+            if self.gpt_device_allowed():
+                page = page.replace('<button type="submit">ログイン</button>',
+                    '<label style="margin-top:14px"><input type="checkbox" id="keep-session" style="width:auto"> このブラウザで30日間ログインを保持</label>'
+                    '<button type="submit">ログイン</button>', 1)
+                page = page.replace('const data={password:password.value};',
+                    "const data={password:password.value,remember:document.getElementById('keep-session').checked};", 1)
             return self.send_html(page)
 
         if p == "/api/diagnostics/memory":
@@ -5113,7 +5147,9 @@ class Handler(
                 return self.send_json({"error": "ログイン情報を確認してください" if staff_mfa.enabled() else "パスワードが違います"}, 401)
             with LOGIN_LOCK:
                 LOGIN_FAILURES.pop(ip, None)
-            expiry = str(int(datetime.now(timezone.utc).timestamp()) + SESSION_SECONDS)
+            remember = credentials.get("remember") is True and self.gpt_device_allowed()
+            lifetime = 30 * 86400 if remember else SESSION_SECONDS
+            expiry = ("+" if remember else "") + str(int(datetime.now(timezone.utc).timestamp()) + lifetime)
             signature = hmac.new(
                 ADMIN_TOKEN.encode(), staff_mfa.session_message(expiry), hashlib.sha256
             ).hexdigest()
@@ -5121,7 +5157,7 @@ class Handler(
                 {"ok": True},
                 headers={
                     "Set-Cookie": self.cookie_header(
-                        f"{expiry}.{signature}", SESSION_SECONDS
+                        f"{expiry}.{signature}", lifetime
                     ),
                     "Cache-Control": "no-store"
                 }
