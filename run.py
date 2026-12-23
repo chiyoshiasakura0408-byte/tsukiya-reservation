@@ -3646,6 +3646,9 @@ class Handler(
                 )
             )
 
+        if p in ("/admin", "/admin/"):
+            return self.redirect("/reservations")
+
         if p == "/reservations":
             if not self.auth():
                 return self.redirect("/login")
@@ -5992,8 +5995,35 @@ class Handler(
         self.send_error(404)
 
 
+def apply_counter_transfer(c):
+    if os.getenv("RENDER_SERVICE_ID") != "srv-dae0itv40ujc73d9sej0":
+        return
+    target = "2026-12-28T20:30"
+    if parse_dt(target) <= datetime.now(timezone(timedelta(hours=9))).replace(tzinfo=None):
+        return
+    with c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("""SELECT * FROM reservations WHERE id=349 AND customer_id=2295
+            AND status='CONFIRMED' AND seating_area='PRIVATE1' AND visit_at='2026-12-21T20:30'
+            AND party_size=2 AND duration_minutes=150 AND amount=132000 AND payment_method='CARD'
+            AND private3_table IS NULL AND special_meal_count IS NULL""").fetchone()
+        if not row or row["vip_through"] or row["counter_charter"]:
+            return
+        if c.execute("""SELECT 1 FROM reservations WHERE customer_id=? AND substr(visit_at,1,10)=?
+            AND status IN (?,?,?,?)""", (row["customer_id"], target[:10], *ACTIVE_STATUSES)).fetchone():
+            return
+        ok, _ = availability_check(c, "COUNTER", target, 2, 2, 150, 349, restore_existing=True)
+        if ok:
+            c.execute("""UPDATE reservations SET visit_at=?, seating_area='COUNTER',
+                counter_round=2, updated_at=? WHERE id=349""", (target, now_iso()))
+
+
 if __name__ == "__main__":
     c = con()
+    try:
+        apply_counter_transfer(c)
+    except Exception as exc:
+        print("Counter transfer skipped:", type(exc).__name__, flush=True)
     c.close()
     import guest_club
     guest_club.init(sys.modules[__name__])
