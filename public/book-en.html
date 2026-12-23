@@ -53,7 +53,7 @@ window.addEventListener('pageshow', () => {
   if (Date.now() >= tableNoticeEnd) updateTableNotice();
 });
 function display(days){let html='<div class="cell head">Seating / Time</div>';for(const day of days){const d=new Date(`${day.date}T12:00:00`);html+=`<div class="cell head ${d.getDay()===0?'weekend':''}">${d.getMonth()+1}/${d.getDate()}<small>${'SMTWTFS'[d.getDay()]}</small></div>`}for(const [time,round] of [['18:00','First seating (18:00)'],['20:30','Second seating (20:30)']]){html+=`<div class="round-head">${round}</div>`;for(const [area,label] of areas){if(area.startsWith('TABLE_')&&!days.some(d=>d.date>='2026-12-24'&&d.date<='2026-12-26'))continue;const limit=area==='PRIVATE3'?'4–8 guests':area==='COUNTER'?'2–8 guests':'2–4 guests';html+=`<div class="cell area">${label}${area==='COUNTER'?`<small>${limit}</small>`:''}</div>`;for(const day of days){const bookingArea=area==='PRIVATE'?['PRIVATE1','PRIVATE2','PRIVATE3'].find(room=>day.slots[room][time]):area;const open=!!bookingArea&&day.slots[bookingArea][time];const mark=open?(day.marks?.[area]?.[time]||'○'):'×';html+=`<div class="cell"><button type="button" class="slot ${open?'open':'closed'}" ${open?`data-date="${day.date}" data-area="${bookingArea}" data-time="${time}"`:'disabled'} aria-label="${day.date} ${round} ${label} ${open?(mark==='△'?'limited availability':'available'):'unavailable'}">${mark}</button></div>`}}}$('calendar').innerHTML=html}
-async function load(){const start=$('start').value;const party=Number($('party').value);$('calendarStatus').textContent='Checking availability…';try{const r=await fetch(`/api/public/availability?start=${encodeURIComponent(start)}&party_size=${party}${course?`&course=${encodeURIComponent(course)}`:''}`);const j=await r.json();if(!r.ok)throw Error(j.error||'Could not load availability');availableDays=j.days;display(j.days);if(prefillPending){prefillPending=false;const day=j.days.find(d=>d.date===prefillDate),area=prefill.get('area'),clock=prefill.get('time');if(day&&['COUNTER','PRIVATE'].includes(area)&&times.includes(clock)){const room=area==='PRIVATE'?['PRIVATE1','PRIVATE2','PRIVATE3'].find(r=>day.slots[r][clock]):day.slots.COUNTER[clock]?'COUNTER':null;if(room)choose(day.date,room,clock);else{const notice=document.createElement('p');notice.textContent='The table we offered is no longer available. Please select another time or table.';notice.className='message error';$('calendar').before(notice);}}}$('calendarStatus').textContent=`Availability from ${start} for 7 days · ${party} guests`;return j.days}catch(e){$('calendarStatus').textContent=e.message;$('calendar').innerHTML='';return null}}
+async function load(){const start=$('start').value;const party=Number($('party').value);$('calendarStatus').textContent='Checking availability…';try{const r=await fetch(`/api/public/availability?start=${encodeURIComponent(start)}&party_size=${party}${course?`&course=${encodeURIComponent(course)}`:''}`);const j=await r.json();if(!r.ok)throw Error(j.error||'Could not load availability');availableDays=j.days;display(j.days);if(prefillPending){prefillPending=false;const day=j.days.find(d=>d.date===prefillDate),area=prefill.get('area'),clock=prefill.get('time');if(day&&['COUNTER','PRIVATE','PRIVATE1','PRIVATE2','PRIVATE3','TABLE_A','TABLE_B'].includes(area)&&times.includes(clock)){const room=area==='PRIVATE'?['PRIVATE1','PRIVATE2','PRIVATE3'].find(r=>day.slots[r][clock]):day.slots[area]?.[clock]?area:null;if(room)choose(day.date,room,clock);else{const notice=document.createElement('p');notice.textContent='The table we offered is no longer available. Please select another time or table.';notice.className='message error';$('calendar').before(notice);}}}$('calendarStatus').textContent=`Availability from ${start} for 7 days · ${party} guests`;return j.days}catch(e){$('calendarStatus').textContent=e.message;$('calendar').innerHTML='';return null}}
 function choose(date,area,time){if(window.TsukiyaCheckout&&!window.TsukiyaCheckout.canSelect())return;window.TsukiyaAttribution?.event("booking_start");const day=availableDays.find(d=>d.date===date);if(!day||!day.price_per_person)return;selected={date,seating_area:area,time,party_size:Number($('party').value),price_per_person:day.price_per_person};const selectedCourse=(date>='2026-10-22'&&date<='2026-11-09'?'Snow Crab Omakase':date>='2026-10-15'&&date<='2026-11-09'?'Live King Crab Omakase':Number(date.slice(5,7))>=11?courses['matsuba-seko'].name:courses['matsuba-fukahire'].name);requestId=crypto.randomUUID();$('selection').textContent=`${date} ${time} · ${areas.find(x=>x[0]===(area.startsWith('PRIVATE')?'PRIVATE':area))[1]} · ${selected.party_size} guests\n${selectedCourse} · Total ${yen(selected.party_size*selected.price_per_person)}(tax included)`;$('selection').style.whiteSpace='pre-line';$('annexNotice').hidden=!area.startsWith('PRIVATE');if(area.startsWith('TABLE_')&&!$('tableNotice').hidden){const note=document.createElement('span');note.id='selectedTableNotice';note.textContent='\n'+$('tableNoticeText').textContent;$('selection').append(note);}$('octSnowNotice').hidden=!(date>='2026-10-22'&&date<='2026-11-09');$('details').hidden=false;$('result').textContent='';$('details').scrollIntoView({behavior:'smooth',block:'start'})}
 $('calendar').addEventListener('click',event=>{const button=event.target.closest('button[data-date]');if(button)choose(button.dataset.date,button.dataset.area,button.dataset.time)});
 $('previous').onclick=()=>{const candidate=shift($('start').value,-7);$('start').value=candidate<japanDate()?japanDate():candidate;load()};$('next').onclick=()=>{$('start').value=shift($('start').value,7);load()};$('start').onchange=load;$('party').onchange=()=>{selected=null;$('details').hidden=true;load()};
@@ -62,6 +62,48 @@ $('booking').onsubmit=async event=>{event.preventDefault();if(!selected)return;c
 load();
 </script>
 <script src="/web-checkout.js"></script>
+<script>
+(()=>{
+ const en=document.documentElement.lang.startsWith('en')||new URLSearchParams(location.search).get('lang')==='en';
+ const tr=(ja,eng)=>en?eng:ja;
+ if(location.pathname==='/book-test')return;
+ const w=document.createElement('details');
+ w.className='card';
+ w.innerHTML=`<summary>${tr('満席の場合｜空席のご案内を希望する','Join the waiting list')}</summary>
+ <p class="sub">${tr('ご希望の枠に空席が出た場合、受付順にメールで一度ご案内します。お席の確保はございません。前日・当日はお電話ください。','One email in queue order if seats open. No seats are held. For today or tomorrow please call.')}</p>
+ <form><label>${tr('希望日','Date')}<input type="date" name="day" required></label>
+ <label>${tr('人数','Guests')}<input name="party" type="number" min="2" max="8" required></label>
+ <label>${tr('店舗','Venue')}<select name="area"><option value="COUNTER">${tr('本店 カウンター','Main counter')}</option><option value="PRIVATE">${tr('別邸（テーブル席を含む）','Annex including tables')}</option></select></label>
+ <label>${tr('時間','Time')}<select name="clock"><option>18:00</option><option>20:30</option></select></label>
+ <label>${tr('メール','Email')}<input type="email" name="email" required maxlength="254"></label>
+ <label><input type="checkbox" required> ${tr('確認コードと空席案内メールの受信に同意します','I agree to receive verification and vacancy emails.')}</label>
+ <button>${tr('確認コードを受け取る','Send verification code')}</button></form>
+ <form hidden><label>${tr('確認コード（10分間有効）','Code (valid for 10 minutes)')}<input required name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+ <button>${tr('キャンセル待ちに登録','Confirm waitlist request')}</button></form><p role="status"></p>`;
+ document.getElementById('details').before(w);
+ const [a,b]=w.querySelectorAll('form'),note=w.querySelector('p[role]');
+ let challenge;
+ w.ontoggle=()=>{if(w.open&&!a.hidden){
+  a.elements.day.value ||= document.getElementById('start').value;
+  a.elements.party.value ||= document.getElementById('party').value;
+ }};
+ for(const f of [a,b]) f.onsubmit=async e=>{
+  e.preventDefault();
+  const btn=f.querySelector('button');btn.disabled=true;note.textContent='…';
+  const data=Object.fromEntries(new FormData(f));
+  if(f===a)Object.assign(data,{party:Number(data.party),consent:true,lang:en?'en':'ja'});
+  else data.challenge=challenge;
+  try{
+   const res=await fetch('/api/public/waitlist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+   const result=await res.json();
+   if(!res.ok){note.textContent=result.error;return}
+   if(f===a){a.hidden=true;b.hidden=false;challenge=result.challenge;note.textContent=tr('メールをご確認ください。','Check your inbox.')}
+   else{b.hidden=true;note.textContent=tr('受付完了。ご予約はまだ確定していません。','Added to waitlist. No reservation has been made.')}
+  }catch{note.textContent=tr('通信をご確認ください。','Check your connection.')}
+  finally{btn.disabled=false}
+ };
+})();
+</script>
 </body>
 </html>
 
