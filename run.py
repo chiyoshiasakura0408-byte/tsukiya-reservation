@@ -3214,7 +3214,23 @@ class Handler(
         )
 
     # Only the enrolled browser can opt in after normal staff authentication.
-    GPT_DEVICE_DIGEST = ""
+    GPT_DEVICE_DIGEST = "64942e73364487666340667fdb31efc54f4bc6d999423bc85152510748c23a39"
+
+    def issue_staff_session(self, remember):
+        lifetime = 30 * 86400 if remember else SESSION_SECONDS
+        expiry = ("+" if remember else "") + str(int(datetime.now(timezone.utc).timestamp()) + lifetime)
+        signature = hmac.new(
+            ADMIN_TOKEN.encode(), staff_mfa.session_message(expiry), hashlib.sha256
+        ).hexdigest()
+        return self.send_json(
+            {"ok": True},
+            headers={
+                "Set-Cookie": self.cookie_header(
+                    f"{expiry}.{signature}", lifetime
+                ),
+                "Cache-Control": "no-store"
+            }
+        )
 
     def gpt_device_digest(self):
         from http.cookies import SimpleCookie, CookieError
@@ -3718,14 +3734,14 @@ class Handler(
             finally:
                 c.close()
 
-        if p == "/login-device" and not self.GPT_DEVICE_DIGEST:
-            import secrets
-            device = secrets.token_hex(32)
-            digest = hashlib.sha256(device.encode()).hexdigest()
-            return self.send_json({"device_fingerprint": digest}, headers={
-                "Set-Cookie": f"__Host-tsukiya-device={device}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=5184000",
-                "Cache-Control": "no-store"
-            })
+        if p == "/login-device":
+            if not self.gpt_device_allowed() or not self.auth():
+                return self.redirect("/login")
+            if SESSION_COOKIE + "=+" in self.headers.get("Cookie", ""):
+                return self.send_html('<meta charset="utf-8"><h1>30日間のログイン保持が有効です</h1><a href="/">管理画面へ</a>', loader=False)
+            return self.send_html('<meta charset="utf-8"><h1>西天満 つきや</h1>'
+                '<form method="post" action="/api/remember-device">'
+                '<button type="submit">このブラウザで30日間ログインを保持</button></form>', loader=False)
 
         if p == "/login":
             if self.auth():
@@ -5109,6 +5125,15 @@ class Handler(
                 return self.send_json({"error":"入力内容を確認してください"}, 400)
             return self.send_json(result, status)
 
+        if p == "/api/remember-device":
+            if (self.headers.get_all("Origin") != ["https://tsukiya-reservation.onrender.com"]
+                    or self.headers.get("Sec-Fetch-Site") != "same-origin"
+                    or self.headers.get("x-admin-token") is not None
+                    or SESSION_COOKIE + "=+" in self.headers.get("Cookie", "")
+                    or not self.gpt_device_allowed() or not self.auth()):
+                return self.send_json({"error": "再認証が必要です"}, 403)
+            return self.issue_staff_session(True)
+
         if p == "/api/login":
             if not ADMIN_TOKEN:
                 return self.send_json({"error": "管理者パスワードが未設定です"}, 503)
@@ -5148,20 +5173,7 @@ class Handler(
             with LOGIN_LOCK:
                 LOGIN_FAILURES.pop(ip, None)
             remember = credentials.get("remember") is True and self.gpt_device_allowed()
-            lifetime = 30 * 86400 if remember else SESSION_SECONDS
-            expiry = ("+" if remember else "") + str(int(datetime.now(timezone.utc).timestamp()) + lifetime)
-            signature = hmac.new(
-                ADMIN_TOKEN.encode(), staff_mfa.session_message(expiry), hashlib.sha256
-            ).hexdigest()
-            return self.send_json(
-                {"ok": True},
-                headers={
-                    "Set-Cookie": self.cookie_header(
-                        f"{expiry}.{signature}", lifetime
-                    ),
-                    "Cache-Control": "no-store"
-                }
-            )
+            return self.issue_staff_session(remember)
 
         if p == "/api/logout":
             return self.send_json(
