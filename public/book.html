@@ -21,8 +21,9 @@ body{color:#eee9e1}header{background:#0e0f10;border-bottom:1px solid var(--line)
 
 /* White text throughout the reservation interface. */
 :root{--navy:#eee9e1;--muted:#d0cbc3}header .brand,header p,h1,h2,h3,.summary h3,.round-head,.weekend,.slot.open,a,.area,.policy-consent,.policy-consent a,.request-choices label{color:#eee9e1}.primary{background:#27231d;border-color:#b69b72;color:#eee9e1}
-.party-row{display:flex;align-items:center;gap:7px;flex:1 0 auto;flex-wrap:wrap}
-#waitToggle{margin-left:auto;padding:10px;white-space:nowrap}
+.party-row{display:flex;align-items:center;gap:7px;flex:1 0 auto;max-width:100%;min-width:0}
+#waitToggle{margin-left:auto;padding:10px;line-height:1.4;white-space:normal;text-wrap:balance}
+@media(max-width:650px){.party-row{flex-basis:100%}#waitToggle{font-size:clamp(12px,3.3vw,14px);padding:8px 6px;min-height:42px}.party-row label,.party-row select{flex:none}}
 #waitPanel{margin-top:12px;overflow-wrap:anywhere}
 #waitPanel form:not([hidden]){display:grid;gap:12px}
 #waitPanel input:not([type=checkbox]),#waitPanel select{display:block;width:100%;min-width:0;padding:9px;font-size:16px}
@@ -89,7 +90,7 @@ load();
  <form hidden><label>${tr('確認コード（10分間有効）','Code (valid for 10 minutes)')}<input required name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
  <button>${tr('キャンセル待ちに登録','Confirm waitlist request')}</button></form><p role="status"></p>`;
  const toggle=document.createElement('button');
- toggle.type='button';toggle.id='waitToggle';toggle.textContent=tr('キャンセル待ち','Waitlist');
+ toggle.type='button';toggle.id='waitToggle';toggle.textContent=tr('満席日のキャンセル待ちはこちら','Waitlist');
  toggle.setAttribute('aria-controls',w.id);
  toggle.setAttribute('aria-expanded','false');
  document.querySelector('.party-row').append(toggle);
