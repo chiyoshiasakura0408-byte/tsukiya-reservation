@@ -21,12 +21,17 @@ body{color:#eee9e1}header{background:#0e0f10;border-bottom:1px solid var(--line)
 
 /* White text throughout the reservation interface. */
 :root{--navy:#eee9e1;--muted:#d0cbc3}header .brand,header p,h1,h2,h3,.summary h3,.round-head,.weekend,.slot.open,a,.area,.policy-consent,.policy-consent a,.request-choices label{color:#eee9e1}.primary{background:#27231d;border-color:#b69b72;color:#eee9e1}
+.party-row{display:flex;align-items:center;gap:7px;flex:1 0 auto;flex-wrap:wrap}
+#waitToggle{margin-left:auto;padding:10px;white-space:nowrap}
+#waitPanel{margin-top:12px;overflow-wrap:anywhere}
+#waitPanel form:not([hidden]){display:grid;gap:12px}
+#waitPanel input:not([type=checkbox]),#waitPanel select{display:block;width:100%;min-width:0;padding:9px;font-size:16px}
 </style>
 </head>
 <body>
 <header><div class="brand">西天満 つきや</div><h1 id="courseTitle">ご予約ページ</h1></header>
 <main>
-<section class="card guest-guidance" id="octSnowNotice" style="border:1px solid #b28a47"><h2>コース変更のご案内（10月22日〜11月9日）</h2><p>活たらば蟹の入荷がないため、10月22日〜11月9日のご予約は「ずわい蟹おまかせコース」に変更してご案内いたします。料金はお一人様44,000円（税込）です。お料理代金は事前決済となり、ご入金完了後にご予約確定となります。</p></section><section class="card"><h2>空席カレンダー</h2><div class="sub" id="calendar-guidance">＊前日・当日のご予約はお電話のみで承ります。<br>＊8名以上のご予約はお電話にてご確認下さい。<br>＊Web予約が締め切られていてもお席のご案内が可能な場合がございます。お電話にてご確認ください。</div><p class="sub"><strong>お子様のご同伴について</strong><br>未就学のお子様のご同伴は、土曜日・日曜日の別邸第一部（18時開始）に限り承っております。上記以外の曜日・時間帯および本店でのご同伴をご希望の場合は、事前に店舗までお問い合わせください。</p><p class="sub">＊11月15日から翌年3月20日までのコース料金には、フリーフローメニューに掲載のお飲み物が含まれます。<br><a href="/free-flow-menu" target="_blank" rel="noopener">フリーフローメニューを見る</a></p><p class="sub" id="tableNotice" hidden><strong>12月24日〜26日限定</strong><br><span id="tableNoticeText">別邸の8名席を、テーブルA・Bの2卓に分けてご用意します。各卓2〜4名様でご利用いただけます。両卓とも禁煙です。同じお部屋にもう1卓ございますので、個室でのご案内ではございません。</span></p><div class="controls"><button type="button" id="previous">7日戻る</button><label for="start">表示開始日</label><input type="date" id="start"><button type="button" id="next">7日進む</button><label for="party">人数</label><select id="party"></select></div><p class="sub" id="calendarStatus">空席を読み込んでいます。</p><div class="scroll"><div class="calendar" id="calendar"></div></div><p class="sub">スマートフォンではカレンダーを横にスワイプできます。</p></section>
+<section class="card guest-guidance" id="octSnowNotice" style="border:1px solid #b28a47"><h2>コース変更のご案内（10月22日〜11月9日）</h2><p>活たらば蟹の入荷がないため、10月22日〜11月9日のご予約は「ずわい蟹おまかせコース」に変更してご案内いたします。料金はお一人様44,000円（税込）です。お料理代金は事前決済となり、ご入金完了後にご予約確定となります。</p></section><section class="card"><h2>空席カレンダー</h2><div class="sub" id="calendar-guidance">＊前日・当日のご予約はお電話のみで承ります。<br>＊8名以上のご予約はお電話にてご確認下さい。<br>＊Web予約が締め切られていてもお席のご案内が可能な場合がございます。お電話にてご確認ください。</div><p class="sub"><strong>お子様のご同伴について</strong><br>未就学のお子様のご同伴は、土曜日・日曜日の別邸第一部（18時開始）に限り承っております。上記以外の曜日・時間帯および本店でのご同伴をご希望の場合は、事前に店舗までお問い合わせください。</p><p class="sub">＊11月15日から翌年3月20日までのコース料金には、フリーフローメニューに掲載のお飲み物が含まれます。<br><a href="/free-flow-menu" target="_blank" rel="noopener">フリーフローメニューを見る</a></p><p class="sub" id="tableNotice" hidden><strong>12月24日〜26日限定</strong><br><span id="tableNoticeText">別邸の8名席を、テーブルA・Bの2卓に分けてご用意します。各卓2〜4名様でご利用いただけます。両卓とも禁煙です。同じお部屋にもう1卓ございますので、個室でのご案内ではございません。</span></p><div class="controls"><button type="button" id="previous">7日戻る</button><label for="start">表示開始日</label><input type="date" id="start"><button type="button" id="next">7日進む</button><div class="party-row"><label for="party">人数</label><select id="party"></select></div></div><p class="sub" id="calendarStatus">空席を読み込んでいます。</p><div class="scroll"><div class="calendar" id="calendar"></div></div><p class="sub">スマートフォンではカレンダーを横にスワイプできます。</p></section>
 <section class="card" id="details" hidden><h2>ご予約内容</h2><div class="summary" id="selection"></div><p id="annexNotice" class="summary" hidden>個室は本店とは別の建物でのご案内となります。西天満つきや 別邸（大阪市北区西天満3-8-7）までお越しください。</p><div class="sub" id="booking-payment-guidance"><p>＊予約確定には事前のお支払いが必要です。カードは全額決済後、銀行振込は全額の着金確認後に予約が確定します。</p><p>＊カード決済中のお席の確保は10分です。期限を過ぎた場合は空席を選び直してください。</p></div><form id="booking"><div class="formgrid"><label>お名前<input name="guest_name" autocomplete="name" maxlength="80" required></label><label>電話番号<input name="phone" type="tel" autocomplete="tel" maxlength="20" required></label><label>メールアドレス<input name="email" type="email" autocomplete="email" maxlength="254" required></label></div><div class="request-fields"><label>備考・ご要望<textarea name="guest_note" maxlength="1000" rows="3" placeholder="アレルギーやお祝いのご希望などをご記入ください"></textarea></label><div><span class="sub">ケーキ、花束をご希望の方は下記を選択してください（複数選択可）</span><div class="request-choices"><label><input type="checkbox" name="celebration_items" value="カットケーキ">カットケーキ ¥1,500〜</label><label><input type="checkbox" name="celebration_items" value="ホールケーキ（小）">ホールケーキ 小 ¥5,000〜</label><label><input type="checkbox" name="celebration_items" value="ホールケーキ（大）">ホールケーキ 大 ¥10,000〜</label><label><input type="checkbox" name="celebration_items" value="花束（小）">花束 小 ¥5,000</label><label><input type="checkbox" name="celebration_items" value="花束（大）">花束 大 ¥10,000〜</label></div><p class="sub">お支払いは当日店舗にてお願い致します。<br>その他ご要望は備考欄にご記載下さい。</p></div><label class="plate-field" hidden>お祝いプレートのメッセージ<input type="text" name="plate_message" maxlength="120" placeholder="例：Happy Birthday ○○"></label></div><section class="summary"><h3>お支払い方法</h3><div class="payment-choices" role="radiogroup" aria-label="お支払い方法"><label><input id="cardChoice" name="bank_choice" type="radio" value="card" checked required><span>クレジットカード</span></label><label><input id="bankChoice" name="bank_choice" type="radio" value="on" required><span>銀行振込</span></label></div><div id="bankFields" hidden><p class="sub">全額の着金を店舗で確認後、ご予約確定となります。24時間以内にお振込みください。</p><div class="formgrid"><label>振込名義（カナ）<input name="bank_payer" id="bankPayer" maxlength="80"></label></div></div></section><label class="policy-consent"><input type="checkbox" name="cancellation_policy_accepted" required><span><a href="#cancellation-policy">キャンセルポリシー</a>を確認し、同意します。</span></label><button type="submit" class="primary" id="submit">この内容で予約へ進む</button></form><div class="message" id="result" role="status"></div></section>
 <section class="card" id="cancellation-policy"><h2>キャンセルポリシー</h2><p>ご予約のキャンセル・変更につきましては、以下の通りキャンセル料を申し受けます。当店は完全予約制（厳選した食材の仕入れ・事前仕込み）のため、ご理解とご協力のほどよろしくお願い申し上げます。</p><h3>キャンセル料</h3><p>ご予約日の3日前～当日：コース料金の100%<br>無断キャンセル：コース料金の100%</p><h3>人数変更・ご予約変更について</h3><p>ご予約人数の減少・日程の変更につきましても、ご予約日の3日前より減員分の100%を頂戴いたします。人数変更は確認メールの「人数変更・キャンセル」から、2名様以上・お席の定員内でお手続きいただけます。日時変更は店舗へご連絡ください。</p><h3>遅刻について</h3><p>ご連絡なくご予約時間を15分以上過ぎた場合は、自動的にキャンセル扱いとさせていただく場合がございます。</p></section>
 </main>
@@ -70,9 +75,9 @@ load();
  const en=document.documentElement.lang.startsWith('en')||new URLSearchParams(location.search).get('lang')==='en';
  const tr=(ja,eng)=>en?eng:ja;
  if(location.pathname==='/book-test')return;
- const w=document.createElement('details');
- w.className='card';
- w.innerHTML=`<summary>${tr('満席の場合｜空席のご案内を希望する','Join the waiting list')}</summary>
+ const w=document.createElement('div');
+ w.id='waitPanel';w.hidden=true;
+ w.innerHTML=`
  <p class="sub">${tr('ご希望の枠に空席が出た場合、受付順にメールで一度ご案内します。お席の確保はございません。前日・当日はお電話ください。','One email in queue order if seats open. No seats are held. For today or tomorrow please call.')}</p>
  <form><label>${tr('希望日','Date')}<input type="date" name="day" required></label>
  <label>${tr('人数','Guests')}<input name="party" type="number" min="2" max="8" required></label>
@@ -83,10 +88,18 @@ load();
  <button>${tr('確認コードを受け取る','Send verification code')}</button></form>
  <form hidden><label>${tr('確認コード（10分間有効）','Code (valid for 10 minutes)')}<input required name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
  <button>${tr('キャンセル待ちに登録','Confirm waitlist request')}</button></form><p role="status"></p>`;
- document.getElementById('details').before(w);
+ const toggle=document.createElement('button');
+ toggle.type='button';toggle.id='waitToggle';toggle.textContent=tr('キャンセル待ち','Waitlist');
+ toggle.setAttribute('aria-controls',w.id);
+ toggle.setAttribute('aria-expanded','false');
+ document.querySelector('.party-row').append(toggle);
+ document.getElementById('calendarStatus').before(w);
  const [a,b]=w.querySelectorAll('form'),note=w.querySelector('p[role]');
  let challenge;
- w.ontoggle=()=>{if(w.open&&!a.hidden){
+ toggle.onclick=()=>{
+  w.hidden=!w.hidden;
+  toggle.setAttribute('aria-expanded',String(!w.hidden));
+  if(!w.hidden&&!a.hidden){
   a.elements.day.value ||= document.getElementById('start').value;
   a.elements.party.value ||= document.getElementById('party').value;
  }};
