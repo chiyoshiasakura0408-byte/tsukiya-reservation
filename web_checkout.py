@@ -24,7 +24,9 @@ SOURCE = 'WEB_CARD'
 HOLD_SECONDS = 10 * 60
 TERMINAL = ('PAID', 'FAILED', 'EXPIRED', 'CANCELLED')
 LOCKED = ('PAYING', 'UNKNOWN', 'REVIEW')
-DECLINES = {'CARD_DECLINED', 'GENERIC_DECLINE', 'CVV_FAILURE', 'VERIFY_CVV_FAILURE',
+DECLINES = {'INSUFFICIENT_FUNDS', 'CARDHOLDER_INSUFFICIENT_PERMISSIONS',
+            'TRANSACTION_LIMIT', 'CARD_NOT_SUPPORTED', 'PAYMENT_LIMIT_EXCEEDED',
+            'BUYER_REFUSED_PAYMENT', 'INVALID_ACCOUNT', 'INVALID_POSTAL_CODE','CARD_DECLINED', 'GENERIC_DECLINE', 'CVV_FAILURE', 'VERIFY_CVV_FAILURE',
             'ADDRESS_VERIFICATION_FAILURE', 'CARD_EXPIRED', 'INVALID_EXPIRATION',
             'INVALID_CARD_DATA', 'INVALID_CARD', 'CARD_DECLINED_VERIFICATION_REQUIRED'}
 
@@ -308,6 +310,36 @@ def save_enrolled_card(app, reservation_id, grant):
     finally:
         c.close()
 
+def release_failed(app, c, s, reason):
+    # Caller owns an IMMEDIATE transaction. Never release a paid or replaced booking.
+    stamp = app.now_iso()
+    changed = c.execute("""UPDATE reservations SET status='CANCELLED',
+        cancellation_reason='CARD_DECLINED',cancelled_at=?,updated_at=?
+        WHERE id=? AND status='PENDING' AND payment_confirmed_at IS NULL
+        AND square_invoice_id IS NULL AND source='WEB_CARD'
+        AND NOT EXISTS (SELECT 1 FROM payment_audit WHERE reservation_id=reservations.id)""",
+        (stamp, stamp, s['reservation_id'])).rowcount
+    if changed:
+        c.execute("""UPDATE web_checkouts SET state='FAILED',last_error=?,updated=?,
+            lease_until=0,encrypted_request=NULL WHERE id=?""", (reason,time.time(),s['id']))
+    return bool(changed)
+
+
+def inspect_order(app, s):
+    # After the seat deadline, only perform reads. An empty order alone does
+    # not prove the absence of a late payment.
+    if not s['order_id']:
+        return False
+    order = app.square('/v2/orders/' + s['order_id'])['order']
+    if (order.get('id') != s['order_id'] or order.get('location_id') != s['location_id']
+            or order.get('reference_id') != 'wc:' + s['id']):
+        raise ValueError('Order mismatch')
+    tenders = order.get('tenders') or []
+    if len(tenders) != 1 or not tenders[0].get('payment_id'):
+        return False
+    return finalize(app, {'id':tenders[0]['payment_id']}, expected_sid=s['id'])
+
+
 def submit(app,sid,claimed=False):
     c=app.con()
     try:
@@ -322,6 +354,25 @@ def submit(app,sid,claimed=False):
         c.execute('UPDATE web_checkouts SET lease_until=?,updated=? WHERE id=?',(time.time()+90,time.time(),sid))
         c.commit()
     finally:c.close()
+    if time.time() >= s['expires']:
+        try:
+            resolved = inspect_order(app, s)
+            reason = 'ORDER_UNRESOLVED'
+        except Exception as exc:
+            resolved = False
+            reason = 'LOOKUP_' + type(exc).__name__
+        c = app.con()
+        try:
+            if not resolved:
+                changed = c.execute("""UPDATE web_checkouts SET state='UNKNOWN',
+                    lease_until=?,last_error=?,encrypted_request=NULL,updated=?
+                    WHERE id=? AND state IN ('PAYING','UNKNOWN')""",
+                    (time.time()+900, reason, time.time(), sid)).rowcount
+                c.commit()
+                if changed and s['last_error'] != reason:
+                    print('checkout_review reservation=%s reason=%s' % (s['reservation_id'],reason),flush=True)
+            return response(dict(c.execute('SELECT * FROM web_checkouts WHERE id=?',(sid,)).fetchone()))
+        finally:c.close()
     submitting_payment=False
     try:
         body=json.loads(cipher().decrypt(s['encrypted_request'].encode()))
@@ -341,26 +392,32 @@ def submit(app,sid,claimed=False):
                 c.execute('UPDATE reservations SET square_order_id=? WHERE id=?',(order['id'],s['reservation_id']))
                 c.commit()
             finally:c.close()
+        if time.time() >= s['expires']:
+            raise TimeoutError('Checkout deadline')
         submitting_payment=True
         payment=app.square('/v2/payments',body=body)['payment']
         submitting_payment=False
-        finalize(app,payment)
+        if not finalize(app,payment,expected_sid=sid):
+            raise ValueError('Unresolved payment')
     except Exception as exc:
         # Only explicit terminal declines are safe to release. Network/5xx and
         # even malformed success responses remain UNKNOWN, preserving the key.
         try:codes={e.get('code') for e in json.loads(str(exc)).get('errors',[])}
         except (ValueError,AttributeError,TypeError):codes=set()
-        failed=submitting_payment and bool(codes) and codes.issubset(DECLINES)
+        failed=submitting_payment and bool(codes) and codes.issubset(DECLINES) and not s['last_error']
+        safe_codes = sorted(k for k in codes if isinstance(k,str) and re.fullmatch('[A-Z_]{2,64}',k))
+        print('checkout_error reservation=%s stage=%s error=%s codes=%s' %
+              (s['reservation_id'],'payment' if submitting_payment else 'prepare_or_verify',
+               type(exc).__name__,','.join(safe_codes)),flush=True)
         decline_reason = 'CVV_FAILURE' if codes & {'CVV_FAILURE', 'VERIFY_CVV_FAILURE'} else 'CARD_DECLINED'
         c=app.con()
         try:
             c.execute('BEGIN IMMEDIATE')
             current=c.execute('SELECT state FROM web_checkouts WHERE id=?',(sid,)).fetchone()
             if current and current['state'] in ('PAYING','UNKNOWN'):
-                c.execute('UPDATE web_checkouts SET state=?,last_error=?,updated=?,lease_until=?,encrypted_request=CASE WHEN ? THEN NULL ELSE encrypted_request END WHERE id=?',
-                          ('FAILED' if failed else 'UNKNOWN',decline_reason if failed else 'RECONCILIATION_REQUIRED',time.time(),time.time()+90,failed,sid))
-                if failed:
-                    c.execute("UPDATE reservations SET status='CANCELLED',cancellation_reason='CARD_DECLINED',cancelled_at=?,updated_at=? WHERE id=? AND status='PENDING'",(app.now_iso(),app.now_iso(),s['reservation_id']))
+                if not failed or not release_failed(app,c,s,decline_reason):
+                    c.execute("""UPDATE web_checkouts SET state='UNKNOWN',last_error='RECONCILIATION_REQUIRED',
+                              updated=?,lease_until=? WHERE id=?""",(time.time(),time.time()+90,sid))
             c.commit()
         finally:c.close()
     c=app.con()
@@ -368,7 +425,7 @@ def submit(app,sid,claimed=False):
     finally:c.close()
 
 
-def finalize(app,payment):
+def finalize(app,payment,expected_sid=None):
     pid=payment.get('id')
     if not isinstance(pid,str) or not re.fullmatch(r'[\w-]{1,100}',pid):
         raise ValueError('Missing payment id')
@@ -376,6 +433,7 @@ def finalize(app,payment):
     ref=current.get('reference_id','')
     if not re.fullmatch(r'wc:[0-9a-f]{32}',ref):return False
     sid=ref[3:]
+    if expected_sid is not None and sid != expected_sid:return False
     c=app.con();confirmed=None
     try:
         c.execute('BEGIN IMMEDIATE')
@@ -390,6 +448,10 @@ def finalize(app,payment):
         if s['state']=='PAID':
             if s['payment_id']!=pid:raise ValueError('Duplicate paid identity')
             return True
+        if current.get('status') in ('FAILED','CANCELED') and s['state'] in ('PAYING','UNKNOWN'):
+            released = release_failed(app,c,s,'SQUARE_'+current['status'])
+            c.commit()
+            return released
         if current.get('status')!='COMPLETED':return False
         r=c.execute('SELECT * FROM reservations WHERE id=?',(s['reservation_id'],)).fetchone()
         if s['state'] not in ('PAYING','UNKNOWN') or r['status']!='PENDING':
