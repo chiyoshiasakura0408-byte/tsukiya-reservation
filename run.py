@@ -1466,12 +1466,19 @@ def expire_public_reservations():
 
 
 def duplicate_alert_loop():
+    jst=timezone(timedelta(hours=9))
     while True:
         try:
+            now=datetime.now(jst)
+            day=booking_blocks.duplicate_day(now)
+            noon=now.replace(hour=12,minute=0,second=0,microsecond=0)
+            if not day:
+                time.sleep(max(1,(noon-now).total_seconds()))
+                continue
             db=con()
             try:
                 sync_customers(db)
-                notice=booking_blocks.notify_duplicates(db,concierge,APP_BASE_URL)
+                notice=booking_blocks.notify_duplicates(db,concierge,APP_BASE_URL,day)
                 if notice:
                     delivery,count=notice
                     print('Duplicate groups queued:',count,flush=True)
@@ -1483,9 +1490,10 @@ def duplicate_alert_loop():
                             break
             finally:
                 db.close()
+            time.sleep(max(1,(noon+timedelta(days=1)-datetime.now(jst)).total_seconds()))
         except Exception as exc:
             print('Customer duplicate check failed:',type(exc).__name__,flush=True)
-        time.sleep(300)
+            time.sleep(300)
 
 
 def expiry_loop():

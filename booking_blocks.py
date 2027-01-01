@@ -238,7 +238,12 @@ def duplicate_labels(rows):
         by_id[ids[0]].setdefault('duplicate_groups',[]).append({'ids':list(ids),'fields':sorted(fields)})
 
 
-def notify_duplicates(c,bot,base):
+def duplicate_day(now):
+    local=now.astimezone(timezone(timedelta(hours=9)))
+    return local.date().isoformat() if local.hour>=12 else None
+
+
+def notify_duplicates(c,bot,base,day):
     import hashlib,json
     owner=bot.setting(c,'owner')
     if not bot.owner_notifications.OWNER_ID.fullmatch(owner or ''):
@@ -247,6 +252,17 @@ def notify_duplicates(c,bot,base):
     with c:
         c.execute("""CREATE TABLE IF NOT EXISTS customer_duplicate_alerts(
             fingerprint TEXT PRIMARY KEY, members TEXT NOT NULL, delivery TEXT NOT NULL)""")
+        c.execute("CREATE TABLE IF NOT EXISTS duplicate_daily_check(id INTEGER PRIMARY KEY, day TEXT NOT NULL)")
+        prior=c.execute("SELECT day FROM duplicate_daily_check WHERE id=1").fetchone()
+        if not day or (prior and prior[0]>=day):return
+        if not prior:
+            # Preserve the most recent notification day across the schedule migration.
+            sent=c.execute("""SELECT date(MAX(created),'unixepoch','+9 hours')
+                              FROM concierge_outbox WHERE kind='customer-duplicates'""").fetchone()
+            if sent and sent[0]==day:
+                c.execute("INSERT INTO duplicate_daily_check VALUES(1,?)",(day,))
+                return
+        c.execute("INSERT OR REPLACE INTO duplicate_daily_check VALUES(1,?)",(day,))
         old={r[0]:(json.loads(r[1]),r[2]) for r in c.execute(
             'SELECT fingerprint,members,delivery FROM customer_duplicate_alerts')}
         groups=duplicate_groups(c.execute('SELECT id,phone,email FROM customers'))
