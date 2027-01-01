@@ -513,7 +513,7 @@ def manage_customer(c, source_id, action, data):
     source = c.execute("SELECT * FROM customers WHERE id=?", (source_id,)).fetchone()
     if not source or not isinstance(data, dict):
         raise ValueError("対象の顧客を開き直してください")
-    related = ("business_cards", "tablecheck_customer_imports", "customer_booking_block_audit", "customer_merge_keys")
+    related = ("booking_attempts", "business_cards", "tablecheck_customer_imports", "customer_booking_block_audit", "customer_merge_keys")
     if action == "delete":
         c.execute("""INSERT OR IGNORE INTO customer_unlinked_visits
                      SELECT id FROM reservations WHERE customer_id=?""", (source_id,))
@@ -1432,6 +1432,16 @@ def expire_public_reservations():
 
 def expiry_loop():
     while True:
+        try:
+            db = con()
+            try:
+                with db:
+                    booking_blocks.purge(db)
+                    booking_blocks.notify(db,concierge,APP_BASE_URL)
+            finally:
+                db.close()
+        except Exception as err:
+            print("Attempt cleanup failed:", type(err).__name__)
         try:
             refunds.process(sys.modules[__name__])
             reconcile_reservations()
@@ -3569,6 +3579,11 @@ class Handler(
                 page = page.replace("<body>", "<body><p>決済テスト専用・1予約 1円（税込）</p>")
                 page = page.replace("selected.party_size*selected.price_per_person", "1")
                 page = page.replace("/api/public/reservations", "/api/test/reservations")
+            if p == "/book":
+                notice = ("To prevent booking abuse, we may retain submitted details, a browser cookie ID and approximate network information for up to 90 days for review."
+                          if english else "不正予約防止のため、必要に応じて入力内容・Cookieによるブラウザ識別番号・接続元情報の一部を最長90日間保存し、店舗で確認します。")
+                submit = '<button type="submit" class="primary" id="submit">'
+                page = page.replace(submit, '<p style="font-size:13px;line-height:1.65">'+notice+'</p>'+submit, 1)
             if p == "/book" and guest_passkeys.configuration(sys.modules[__name__]):
                 if guest_email_enrollment.secret_for_origin(APP_BASE_URL):
                     page = page.replace("<body>", '<body data-passkey-email-only>', 1)
@@ -3703,6 +3718,19 @@ class Handler(
                         """ + usage).fetchone()
                 return self.send_json(dict(total=total, registered=registered, used=used),
                                       headers={"Cache-Control": "no-store"})
+            finally:
+                c.close()
+
+        attempt_path = re.fullmatch(r"/api/customers/([0-9]{1,18})/attempts",p)
+        if attempt_path:
+            if not self.auth():
+                return self.send_json({"error":"unauthorized"},401)
+            cursor = urllib.parse.parse_qs(urlparse(self.path).query).get("before",[""])[0]
+            before = int(cursor) if re.fullmatch("[0-9]{1,18}",cursor) else 2**63-1
+            c = con()
+            try:
+                return self.send_json(booking_blocks.attempts(c,int(attempt_path[1]),before),
+                                      headers={"Cache-Control":"no-store"})
             finally:
                 c.close()
 
@@ -4075,6 +4103,36 @@ class Handler(
 
         self.send_error(404)
 
+    def check_browser_attempt(self, rid, data):
+        if '__Host-ts_attempt=' not in self.headers.get('Cookie',''):
+            return
+        try:
+            db = con()
+            try:
+                booking_blocks.record(db,None,data,self.headers,rid)
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    booking_blocks.notify(db,concierge,APP_BASE_URL)
+            finally:
+                db.close()
+        except Exception as err:
+            print("Attempt check failed:", type(err).__name__)
+
+    def rejected_booking(self, exc, data):
+        headers = {"Cache-Control":"no-store"}
+        try:
+            db = con()
+            try:
+                headers.update(booking_blocks.record(db, exc, data, self.headers))
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    booking_blocks.notify(db,concierge,APP_BASE_URL)
+            finally:
+                db.close()
+        except Exception as err:
+            print("Booking attempt logging failed:", type(err).__name__)
+        return self.send_json({"error":str(exc)},403,headers=headers)
+
     def do_POST(self):
         p = urlparse(
 
@@ -4140,6 +4198,7 @@ class Handler(
                     result = web_checkout.lookup(sys.modules[__name__], data.get("request_id"), data.get("checkout_secret"))
                 elif not action:
                     result = web_checkout.create(sys.modules[__name__], data)
+                    self.check_browser_attempt(result.get("reservation_id"), data)
                 elif action == "pay":
                     result = web_checkout.pay(sys.modules[__name__], sid, data.get("checkout_secret"), data.get("source_id"),
                                               card_grant=data.get("card_grant"), saved_card_id=data.get("saved_card_id"),
@@ -4170,7 +4229,7 @@ class Handler(
             except web_checkout.CheckoutError as exc:
                 return self.send_json({"error":str(exc)}, exc.status)
             except booking_blocks.BookingBlocked as exc:
-                return self.send_json({"error":str(exc)},403)
+                return self.rejected_booking(exc, data)
             except (ValueError, TypeError, UnicodeError):
                 return self.send_json({"error":"入力内容をご確認ください"},400)
             except Exception:
@@ -4792,6 +4851,22 @@ class Handler(
             finally:
                 c.close()
 
+        review_path = re.fullmatch(r"/api/customers/([0-9]{1,18})/attempts/review",p)
+        if review_path:
+            if not self.auth() or self.headers.get("X-Tsukiya-Action")!="booking-block" or (APP_BASE_URL and self.headers.get("Origin")!=APP_BASE_URL.rstrip('/')):
+                return self.send_json({"error":"管理画面を開き直してください"},403)
+            c = con()
+            try:
+                data = self.read_json()
+                with c:
+                    c.execute("BEGIN IMMEDIATE")
+                    booking_blocks.review(c,int(review_path[1]),data)
+                return self.send_json({"ok":True})
+            except (TypeError,ValueError,KeyError,AttributeError):
+                return self.send_json({"error":"履歴を開き直してください"},400)
+            finally:
+                c.close()
+
         block_path = re.fullmatch(r"/api/customers/(\d+)/booking-block", p)
         if block_path:
             if not self.auth():
@@ -5018,6 +5093,8 @@ class Handler(
                     booking_blocks.ensure_allowed(c, phone, email)
                 except booking_blocks.BookingBlocked as exc:
                     c.rollback()
+                    if not test_booking:
+                        return self.rejected_booking(exc, x)
                     return self.send_json({"error": str(exc)}, 403)
                 recent = c.execute(
                     "SELECT COUNT(*) n FROM reservations WHERE source='WEB' "
@@ -5068,6 +5145,8 @@ class Handler(
                 row = c.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
             finally:
                 c.close()
+            if not test_booking:
+                self.check_browser_attempt(rid, x)
             if payment_method == "BANK":
                 bank_transfer.receipt(sys.modules[__name__],row)
                 return self.send_json(bank_transfer.response(row, sys.modules[__name__]))

@@ -1,8 +1,11 @@
 """Manual customer booking restrictions, checked before any reservation side effect."""
 import json
+import hashlib
+import secrets
+import ipaddress
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 PUBLIC_MESSAGE = '現在お客様のご予約はお取りできません。'
 
@@ -21,6 +24,14 @@ def schema(c):
         id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL,
         active INTEGER NOT NULL, reason TEXT NOT NULL, actor TEXT NOT NULL,
         created_at TEXT NOT NULL)''')
+
+
+    c.execute("""CREATE TABLE IF NOT EXISTS booking_attempts(
+        id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, created_at TEXT NOT NULL,
+        name TEXT, phone TEXT, email TEXT, visit_at TEXT, area TEXT, party INTEGER,
+        matched TEXT, browser TEXT, network TEXT, submission TEXT, reservation_id INTEGER, review TEXT DEFAULT '', notified INTEGER DEFAULT 0)""")
+    c.execute("CREATE INDEX IF NOT EXISTS attempts_owner ON booking_attempts(customer_id,id)")
+    c.execute("CREATE INDEX IF NOT EXISTS attempts_age ON booking_attempts(created_at)")
 
 
 def phone_key(value):
@@ -56,7 +67,11 @@ def state(c, customer_id):
 
 def annotate(c, rows):
     flags = {r['customer_id']: bool(r['active']) for r in c.execute('SELECT customer_id,active FROM customer_booking_blocks')}
+    suspects = {a[0]:a[1] for a in c.execute("""SELECT r.customer_id,a.customer_id FROM booking_attempts a
+        JOIN reservations r ON r.id=a.reservation_id JOIN customer_booking_blocks b ON b.customer_id=a.customer_id
+        WHERE a.review='pending' AND b.active=1 AND r.customer_id!=a.customer_id ORDER BY a.id""")}
     for row in rows:
+        row['suspect_owner'] = suspects.get(row['id'])
         row['booking_blocked'] = flags.get(row['id'], False)
     return rows
 
@@ -107,4 +122,98 @@ def ensure_allowed(c, phone='', email='', customer_id=None, staff=False):
         if (customer_id is not None and block['customer_id'] == customer_id) or incoming & identifiers:
             message = ('予約拒否対象のお客様です。顧客管理で理由を確認してください。'
                        if staff else PUBLIC_MESSAGE)
-            raise BookingBlocked(message)
+            error = BookingBlocked(message)
+            error.owner = block['customer_id']
+            error.matched = '・'.join(label for prefix,label in [('phone:', '電話番号'), ('email:', 'メール')]
+                                      if any(k.startswith(prefix) for k in incoming & identifiers))
+            raise error
+
+def purge(c):
+    c.execute("DELETE FROM booking_attempts WHERE created_at < strftime('%Y-%m-%dT%H:%M:%S','now','-90 days')")
+
+
+def record(c, error, data, headers, rid=None):
+    # Only after an actual contact match. Never use network or cookie for blocking.
+    token = re.search(r'(?:^|;\s*)__Host-ts_attempt=([a-f0-9]{32})(?:;|$)', headers.get('Cookie',''))
+    browser = token[1] if token else secrets.token_hex(16)
+    def tag(s):
+        return hashlib.sha256(s.encode()).hexdigest()[:32]
+    try:
+        addr = ipaddress.ip_address(headers.get('X-Forwarded-For','').split(',')[-1].strip())
+        network = str(ipaddress.ip_network((addr,24 if addr.version == 4 else 48),strict=False)) if addr.is_global else ''
+    except ValueError:
+        network = ''
+    fields = [str(data.get(k,'')).strip()[:254] for k in ('guest_name','phone','email','date','time','seating_area','party_size')]
+    name,phone,email,day,clock,area,party = fields
+    submission = tag(json.dumps([data.get('request_id'),fields]))
+    with c:
+        c.execute('BEGIN IMMEDIATE')
+        if rid is not None:
+            if not token or c.execute('SELECT 1 FROM booking_attempts WHERE reservation_id=?',(rid,)).fetchone():
+                return {}
+            row = c.execute("""SELECT guest_name,phone,email,visit_at,seating_area,party_size FROM reservations
+                WHERE id=? AND created_at>=?""",(rid,(datetime.now(timezone.utc)-timedelta(minutes=2)).isoformat())).fetchone()
+            if not row:
+                return {}
+            name,phone,email,visit,area,party = tuple(row)
+            candidates = list(c.execute("""SELECT DISTINCT a.customer_id FROM booking_attempts a
+                JOIN customer_booking_blocks b ON b.customer_id=a.customer_id WHERE b.active=1
+                AND a.browser=? AND a.reservation_id IS NULL AND a.review!='dismissed'
+                AND a.created_at>=strftime('%Y-%m-%dT%H:%M:%S','now','-90 days')
+                AND NOT EXISTS(SELECT 1 FROM booking_attempts d WHERE d.customer_id=a.customer_id
+                    AND d.browser=a.browser AND d.review='dismissed' AND d.id>a.id)""",(tag(browser),)))
+            if len(candidates)!=1:
+                return {}
+            error = BookingBlocked()
+            error.owner = candidates[0][0]
+            error.matched = '同一ブラウザ'
+        else:
+            visit = day+' '+clock
+        if not c.execute('SELECT 1 FROM customer_booking_blocks WHERE customer_id=? AND active=1',(error.owner,)).fetchone():
+            return {}
+        if not c.execute("""SELECT 1 FROM booking_attempts WHERE customer_id=? AND submission=?
+                AND created_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-60 seconds')""",
+                (error.owner,submission)).fetchone():
+            c.execute("""INSERT INTO booking_attempts(customer_id,created_at,name,phone,email,visit_at,area,party,
+                      matched,browser,network,submission,reservation_id,review) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (error.owner,datetime.now(timezone.utc).isoformat(),name,phone,email,visit,
+                       area,party,error.matched,tag(browser),network,submission,rid,'pending' if rid else ''))
+    return {'Set-Cookie':'__Host-ts_attempt='+browser+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=7776000'}
+
+
+def attempts(c, owner, before):
+    where = "customer_id=? AND created_at >= strftime('%Y-%m-%dT%H:%M:%S','now','-90 days')"
+    total = c.execute('SELECT count(*) FROM booking_attempts WHERE '+where,(owner,)).fetchone()[0]
+    rows = [dict(r) for r in c.execute("""SELECT id,created_at,name,phone,email,visit_at,area,party,matched,substr(browser,1,10) AS browser,network,review,reservation_id,
+            (SELECT customer_id FROM reservations WHERE id=booking_attempts.reservation_id) AS profile
+            FROM booking_attempts WHERE """+where+" AND id<? ORDER BY id DESC LIMIT 21",(owner,before))]
+    return dict(total=total,rows=rows[:20],more=len(rows)>20)
+
+def notify(c, concierge, base):
+    owner = concierge.setting(c,'owner')
+    if not concierge.owner_notifications.OWNER_ID.fullmatch(owner or ''):
+        return
+    for a in c.execute("""SELECT * FROM booking_attempts WHERE notified=0 AND review IN ('','pending')
+            AND created_at>=strftime('%Y-%m-%dT%H:%M:%S','now','-24 hours') ORDER BY id LIMIT 20""").fetchall():
+        status = ('ブラックリスト該当疑い・要確認（自動拒否なし） 予約 #'+str(a['reservation_id'])
+                  if a['reservation_id'] else 'ブラックリスト・Web予約拒否')
+        body = f"【{status}】\n顧客ID {a['customer_id']} ／ {a['matched']}一致\n希望 {a['visit_at']}　{a['party']}名\n{base.rstrip('/')}/customers?customer_id={a['customer_id']}&attempts=1"
+        concierge.enqueue(c,owner,[concierge.text_message(body,False)],channel='owner',kind='booking-attempt')
+        c.execute('UPDATE booking_attempts SET notified=1 WHERE id=?',(a['id'],))
+
+
+def review(c, owner, data):
+    choice = data.get('choice')
+    row = c.execute("""SELECT a.*, b.identifiers FROM booking_attempts a JOIN customer_booking_blocks b
+        ON b.customer_id=a.customer_id WHERE a.customer_id=? AND a.id=? AND b.active=1
+        AND a.review IN ('','pending')""",(owner,int(data['id']))).fetchone()
+    if not row or choice not in ('confirmed','dismissed'):
+        raise ValueError('履歴を開き直してください')
+    if choice=='confirmed':
+        ids = set(json.loads(row['identifiers'])) | keys(row['phone'],row['email'])
+        now = datetime.now(timezone.utc).isoformat()
+        c.execute('UPDATE customer_booking_blocks SET identifiers=?,version=version+1,updated_at=? WHERE customer_id=?',
+                  (json.dumps(sorted(ids)),now,owner))
+        c.execute('INSERT INTO customer_booking_block_audit(customer_id,active,reason,actor,created_at) VALUES(?,1,?,?,?)',
+                  (owner,'本人確認済み・予約試行 #'+str(row['id'])+' の連絡先を追加','管理画面',now))
+    c.execute('UPDATE booking_attempts SET review=? WHERE id=?',(choice,row['id']))
