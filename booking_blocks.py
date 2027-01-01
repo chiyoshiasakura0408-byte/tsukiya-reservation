@@ -217,3 +217,60 @@ def review(c, owner, data):
         c.execute('INSERT INTO customer_booking_block_audit(customer_id,active,reason,actor,created_at) VALUES(?,1,?,?,?)',
                   (owner,'本人確認済み・予約試行 #'+str(row['id'])+' の連絡先を追加','管理画面',now))
     c.execute('UPDATE booking_attempts SET review=? WHERE id=?',(choice,row['id']))
+
+
+def duplicate_groups(rows):
+    contacts={}
+    for row in rows:
+        for key in keys(row['phone'],row['email']):
+            if key.startswith('phone:') and len(set(key[6:]))==1:
+                continue
+            contacts.setdefault(key,[]).append(row['id'])
+    return {k:sorted(v) for k,v in contacts.items() if len(v)>1}
+
+
+def duplicate_labels(rows):
+    labels={}
+    for key,ids in duplicate_groups(rows).items():
+        labels.setdefault(tuple(ids),[]).append(key.split(':',1)[0])
+    by_id={r['id']:r for r in rows}
+    for ids,fields in labels.items():
+        by_id[ids[0]].setdefault('duplicate_groups',[]).append({'ids':list(ids),'fields':sorted(fields)})
+
+
+def notify_duplicates(c,bot,base):
+    import hashlib,json
+    owner=bot.setting(c,'owner')
+    if not bot.owner_notifications.OWNER_ID.fullmatch(owner or ''):
+        return
+    c.execute('BEGIN IMMEDIATE')
+    with c:
+        c.execute("""CREATE TABLE IF NOT EXISTS customer_duplicate_alerts(
+            fingerprint TEXT PRIMARY KEY, members TEXT NOT NULL, delivery TEXT NOT NULL)""")
+        old={r[0]:(json.loads(r[1]),r[2]) for r in c.execute(
+            'SELECT fingerprint,members,delivery FROM customer_duplicate_alerts')}
+        groups=duplicate_groups(c.execute('SELECT id,phone,email FROM customers'))
+        changed={}
+        current={}
+        for key,ids in groups.items():
+            stamp=hashlib.sha256(key.encode()).hexdigest()
+            current[stamp]=ids
+            previous,delivery=old.get(stamp,([],None))
+            if not set(ids).issubset(previous):
+                changed.setdefault(tuple(ids),set()).add('電話番号' if key.startswith('phone:') else 'メールアドレス')
+            elif ids!=previous:
+                c.execute('UPDATE customer_duplicate_alerts SET members=? WHERE fingerprint=?',(json.dumps(ids),stamp))
+        for stamp in old.keys()-current.keys():
+            c.execute('DELETE FROM customer_duplicate_alerts WHERE fingerprint=?',(stamp,))
+        if not changed:return
+        lines=['【顧客台帳・重複候補】',f'新たに連絡先が一致した組み合わせが{len(changed)}組あります。']
+        for ids,fields in list(changed.items())[:8]:
+            lines.append('・'+'／'.join(sorted(fields))+'一致　'+'、'.join('#'+str(i) for i in ids[:5])+(' ほか' if len(ids)>5 else ''))
+        if len(changed)>8:lines.append(f'ほか{len(changed)-8}組')
+        lines.extend(['共有連絡先の可能性があります。統合前にご確認ください。',
+                      (base or 'https://tsukiya-reservation.onrender.com').rstrip('/')+'/customers#duplicates'])
+        out=bot.enqueue(c,owner,[bot.text_message('\n'.join(lines),False)],channel='owner',kind='customer-duplicates')
+        for stamp,ids in current.items():
+            if not set(ids).issubset(old.get(stamp,([],None))[0]):
+                c.execute('INSERT OR REPLACE INTO customer_duplicate_alerts VALUES(?,?,?)',(stamp,json.dumps(ids),out))
+    return out,len(changed)

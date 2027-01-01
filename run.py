@@ -1465,6 +1465,29 @@ def expire_public_reservations():
     return expired
 
 
+def duplicate_alert_loop():
+    while True:
+        try:
+            db=con()
+            try:
+                sync_customers(db)
+                notice=booking_blocks.notify_duplicates(db,concierge,APP_BASE_URL)
+                if notice:
+                    delivery,count=notice
+                    print('Duplicate groups queued:',count,flush=True)
+                    for _ in range(12):
+                        time.sleep(5)
+                        status=db.execute('SELECT state FROM concierge_outbox WHERE id=?',(delivery,)).fetchone()
+                        if status and status[0] in ('accepted','failed','cancelled'):
+                            print('Duplicate alert LINE:',status[0],flush=True)
+                            break
+            finally:
+                db.close()
+        except Exception as exc:
+            print('Customer duplicate check failed:',type(exc).__name__,flush=True)
+        time.sleep(300)
+
+
 def expiry_loop():
     while True:
         try:
@@ -3788,6 +3811,7 @@ class Handler(
                     booking_blocks.annotate(c, rows)
                     tablecheck_import.visit_summaries(c, rows, cutoff)
                     rank_visitors(c,rows,cutoff)
+                    booking_blocks.duplicate_labels(rows)
                     return self.send_json(rows)
                 customer_id = int(p.rsplit("/", 1)[1])
                 row = c.execute("""SELECT id,name,company_name,receipt_name,phone,email,note,
@@ -6176,6 +6200,7 @@ if __name__ == "__main__":
     threading.Thread(target=concierge.loop, args=(DB,), daemon=True).start()
     threading.Thread(target=line_reservations.loop, args=(sys.modules[__name__],), daemon=True).start()
     threading.Thread(target=calendar_sync.loop, args=(DB,), daemon=True).start()
+    threading.Thread(target=duplicate_alert_loop,daemon=True).start()
     threading.Thread(target=expiry_loop, daemon=True).start()
     threading.Thread(target=marketing.archive_loop, args=(sys.modules[__name__],), daemon=True).start()
     threading.Thread(target=line_receipts.loop, args=(DB,), daemon=True).start()

@@ -7,6 +7,9 @@
 .customer-actions .new-reservation{display:inline-flex;align-items:center;min-height:44px;margin-bottom:0}
 .customer-actions .vip-invite{background:#fff;color:var(--navy);border:1px solid var(--gold)}
 </style></head><body><header><div class="brand">西天満 つきや｜顧客管理</div><button onclick="logout()">ログアウト</button></header><main><nav class="pages" aria-label="管理画面"><a href="/">決済管理</a><a href="/reservations">予約管理</a><a href="/customers" class="active">顧客管理</a><a href="https://tsukiya-line-receiver.chiyoshi-a-0408.chatgpt.site/clock-qr" target="_blank" rel="noopener noreferrer">打刻</a><a href="/concierge">LINEコンシェルジュ</a></nav>
+<details id="duplicates" class="card" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:bold">重複候補 <span id="duplicateCount"></span></summary>
+<p class="muted">ご家族や法人で連絡先を共有している場合があります。お名前を押して詳細をご確認ください。自動統合は行いません。</p>
+<div id="duplicateList" style="max-height:50vh;overflow:auto;overflow-wrap:anywhere">照合中…</div></details>
 <details id="ranking" class="card" style="margin-bottom:14px">
 <summary style="cursor:pointer;font-weight:bold">VIP候補 ｜ 来店者ランキング</summary>
 <p class="muted">来店回数は旧TableCheckを含みます。旧最終来店日までの重複は多い方の回数を採用。延べ人数と使用額は現行台帳の来店時刻を過ぎた確定予約のうち確認できた分です。予約ごとに確定伝票合計と入金済み前受金の高い方を計上します。予約拒否・要確認の方は除外しています。</p>
@@ -51,6 +54,20 @@ async function loadPasskeyStats(){
     $('pkBase').textContent='集計できませんでした。画面を再読み込みしてください。';
   }
 }
+function openDuplicates(){
+ if(location.hash==='#duplicates'){$('duplicates').open=true;$('duplicates').scrollIntoView()}
+}
+window.addEventListener('hashchange',openDuplicates);
+openDuplicates();
+function renderDuplicates(){
+ const byId=new Map(customers.map(c=>[c.id,c]));
+ const groups=customers.flatMap(c=>c.duplicate_groups||[]);
+ $('duplicateCount').textContent=groups.length+'組';
+ $('duplicateList').innerHTML=groups.map(g=>'<section style="border-top:1px solid #ddd;padding:10px 0"><strong>'+g.fields.map(f=>f==='phone'?'電話番号':'メールアドレス').join('・')+'一致</strong>'+g.ids.map(id=>{
+ const c=byId.get(id);
+ return `<div style="margin:6px 0"><button onclick="showCustomer(${Number(id)})">#${Number(id)} ${esc(c.name)}</button> ${esc(c.phone||'')}　${esc(c.email||'')}</div>`
+ }).join('')+'</section>').join('')||'重複候補はありません。';
+}
 if(location.hash==='#ranking')$('ranking').open=true;
 function renderRanking(){
  let rank=0;
@@ -62,7 +79,7 @@ function renderRanking(){
  return `<tr><td>${rank}位</td><td><button onclick="showCustomer(${Number(c.id)})">${esc(c.name)}</button></td><td>${n}回</td><td>${p==null?'未確認':p+'名'+(legacy?'（一部）':'')}</td><td>${y==null?'未確認':Number(y).toLocaleString('ja-JP')+'円'+(n>k?'（一部）':'')}</td><td>${p==null||(!paid&&n>k)?'未確認':paid.toLocaleString('ja-JP')+'円'+(legacy?'（一部）':'')}</td><td>${legacy}回</td><td>${n-k}件</td></tr>`
  }).join('')+'</tbody></table>':'対象の来店履歴がありません。';
 }
-async function loadCustomers(){try{customers=await api('/api/customers');renderRanking();loadPasskeyStats();renderList();if(selectedId)await showCustomer(selectedId);loadVip()}catch(e){$('rankList').textContent=e.message;$('message').textContent=e.message}}
+async function loadCustomers(){try{customers=await api('/api/customers');renderDuplicates();renderRanking();loadPasskeyStats();renderList();if(selectedId)await showCustomer(selectedId);loadVip()}catch(e){$('duplicateList').textContent=e.message;$('rankList').textContent=e.message;$('message').textContent=e.message}}
 function renderList(clearSelection=false){if(clearSelection){selectedId=null;detail=null;$('detail').innerHTML='<h2>顧客情報</h2><p class="muted">検索結果からお客様を選択してください。</p>';}const q=$('search').value.trim().toLowerCase();const blockedOnly=$('blockedOnly').checked;if(!q&&!selectedId&&!blockedOnly){$('list').textContent='お名前・会社名・電話番号などを入力して検索してください。';return;}const rows=customers.filter(c=>(!blockedOnly||c.booking_blocked||c.suspect_owner)&&(q?[c.name,c.company_name,c.phone,c.email].some(v=>String(v||'').toLowerCase().includes(q)):blockedOnly||Number(c.id)===selectedId));$('list').innerHTML=rows.length?rows.map(c=>`<div class="customer ${Number(c.id)===selectedId?'active':''}" tabindex="0" role="button" onclick="showCustomer(${Number(c.id)})" onkeydown="if(event.key==='Enter')showCustomer(${Number(c.id)})"><div><strong>${esc(c.name)}${c.booking_blocked?'<span class="blocked-badge">予約拒否</span>':c.suspect_owner?'<span class="blocked-badge">ブラックリスト該当疑い</span>':''}</strong><small>${esc(c.company_name||'会社名未登録')}　${esc(c.phone||c.email||'連絡先未登録')}</small></div><button class="count" onclick="event.stopPropagation();showCustomer(${Number(c.id)},true)">来店 ${Number(c.visit_count)}回</button></div>`).join(''):'該当するお客様はいません';}
 async function showCustomer(id,history=false){id=Number(id);if(!Number.isSafeInteger(id)||id<=0)return;selectedId=id;detail=null;$('detail').innerHTML='<h2>顧客情報</h2><p class="muted">読み込み中…</p>';try{const result=await api(`/api/customers/${id}`);if(selectedId!==id)return;if(Number(result.customer?.id)!==id)throw Error('顧客情報を確認できませんでした。もう一度開いてください。');detail=result;renderList();renderDetail();if(new URLSearchParams(location.search).get("attempts")==="1" && $("attemptPanel")){document.querySelector('[aria-controls="attemptPanel"]').click();$("attemptPanel").scrollIntoView();return}if(new URLSearchParams(location.search).get('booking_block')==='1'){openBookingBlock();return;}const target=history?$('history'):$('detail');target.scrollIntoView({block:'start',behavior:'smooth'});}catch(e){if(selectedId!==id)return;selectedId=null;detail=null;$('detail').innerHTML='<h2>顧客情報</h2><p class="muted">'+esc(e.message)+'</p>';$('message').textContent=e.message;renderList();}}
 async function showAttempts(btn, before=0){
