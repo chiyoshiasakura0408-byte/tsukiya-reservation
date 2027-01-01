@@ -458,6 +458,39 @@ def con():
     return c
 
 
+def rank_visitors(c,rows,cutoff):
+    people={p['id']:p for p in rows}
+    totals={}
+    for cid,day,party,sales,paid in c.execute("""
+        SELECT r.customer_id,substr(r.visit_at,1,10),r.party_size,f.sales,
+               CASE WHEN r.payment_source IN ('BANK','SQUARE')
+                    AND COALESCE(r.payment_confirmed_at,'')<>''
+                    AND NOT EXISTS (SELECT 1 FROM cancellation_refunds x
+                                    WHERE x.reservation_id=r.id AND x.status='COMPLETED')
+                    THEN r.amount END
+        FROM reservations r LEFT JOIN (
+            SELECT reservation_id,SUM(sales) AS sales FROM finance_receipt_links
+            WHERE status='confirmed' GROUP BY reservation_id
+        ) f ON f.reservation_id=r.id
+        WHERE r.status='CONFIRMED' AND r.visit_at<? AND r.amount>1
+          AND r.customer_id IS NOT NULL AND COALESCE(r.course_name,'') NOT LIKE '決済テスト%'
+    """,(cutoff,)):
+        if cid not in people:continue
+        t=totals.setdefault(cid,[0,0,0,0,0,0])
+        t[0]+=1
+        t[1]+=party
+        if sales is not None or paid is not None:
+            t[2]+=max(sales or 0,paid or 0)
+            t[3]+=1
+        t[4]+=int(day<=(people[cid].get('tablecheck_last_visit') or ''))
+        t[5]+=paid or 0
+    for person in rows:
+        n,party,amount,known,earlier,advance=totals.get(person['id'],[0]*6)
+        legacy=max(0,person.get('tablecheck_visit_count',0)-earlier)
+        if n or legacy:
+            person['ranking']=[n+legacy,party if n else None,amount if known else None,known,legacy,advance]
+
+
 def customer_match_key(row):
     name = " ".join((row["guest_name"] or "").split()).casefold()
     digits = re.sub(r"\D", "", row["phone"] or "")
@@ -3751,20 +3784,10 @@ class Handler(
                         FROM customers c LEFT JOIN reservations r ON r.customer_id=c.id
                         GROUP BY c.id ORDER BY c.id DESC""", (datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"),)*2)]
                     finance_links.schema(c)
-                    totals={v[0]:v[1:] for v in c.execute("""
-                        SELECT r.customer_id,COUNT(*),SUM(r.party_size),SUM(f.sales),COUNT(f.sales)
-                        FROM reservations r LEFT JOIN (
-                            SELECT reservation_id,SUM(sales) AS sales FROM finance_receipt_links
-                            WHERE status='confirmed' GROUP BY reservation_id
-                        ) f ON f.reservation_id=r.id
-                        WHERE r.status='CONFIRMED' AND r.visit_at<? AND r.amount>1
-                        AND COALESCE(r.course_name,'') NOT LIKE '決済テスト%'
-                        GROUP BY r.customer_id""",(datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"),))}
-                    for person in rows:
-                        if person['id'] in totals:
-                            person['ranking']=totals[person['id']]
+                    cutoff=datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M")
                     booking_blocks.annotate(c, rows)
-                    tablecheck_import.visit_summaries(c, rows, datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"))
+                    tablecheck_import.visit_summaries(c, rows, cutoff)
+                    rank_visitors(c,rows,cutoff)
                     return self.send_json(rows)
                 customer_id = int(p.rsplit("/", 1)[1])
                 row = c.execute("""SELECT id,name,company_name,receipt_name,phone,email,note,
