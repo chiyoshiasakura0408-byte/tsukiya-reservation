@@ -4,7 +4,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 
-PUBLIC_MESSAGE = '現在、このご予約を承ることができません。店舗へお問い合わせください。'
+PUBLIC_MESSAGE = '現在お客様のご予約はお取りできません。'
 
 
 class BookingBlocked(ValueError):
