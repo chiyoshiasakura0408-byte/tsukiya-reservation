@@ -450,6 +450,8 @@ def con():
             c.execute(f"ALTER TABLE customers ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
     c.execute("CREATE INDEX IF NOT EXISTS reservations_customer_idx ON reservations(customer_id)")
     concierge.owner_notifications.capture_schema(c)
+    c.execute("""CREATE TABLE IF NOT EXISTS booking_declines(
+        reservation_id INTEGER PRIMARY KEY, memo TEXT NOT NULL, channel TEXT NOT NULL, state TEXT NOT NULL)""")
     cancellation_emails.schema(c)
 
     c.commit()
@@ -3174,9 +3176,10 @@ class Handler(
         email_script = '<script src="/reservation-email.js"></script>'
         if email_script in text:
             text = text.replace(email_script, "<script>" + (BASE / "public" / "reservation-email.js").read_text() + "</script>", 1)
-        if loader and "</head>" in text and "/crab-loader.js" not in text:
+        if loader and 'aria-label="管理画面"' not in text and "</head>" in text and "/crab-loader.js" not in text:
             text = text.replace("</head>", "<script>" + (BASE / "public" / "crab-loader.js").read_text() + "</script></head>", 1)
         if 'aria-label="管理画面"' in text:
+            text = text.replace('<a href="/customers">顧客管理</a>', '<a href="/customers">顧客管理</a><a href="/customers#ranking">VIP候補</a>',1)
             text += "<script>" + (BASE / "public" / "refund-badge.js").read_text() + "</script>"
             text += "<script>" + (BASE / "public" / "party-adjustments.js").read_text() + "</script>"
         payment_page = urlparse(self.path).path in ("/book", "/book-en", "/book.html", "/book-en.html", "/passkey-enroll")
@@ -3747,6 +3750,19 @@ class Handler(
                         MAX(CASE WHEN r.status='CONFIRMED' AND r.visit_at < ? THEN r.visit_at END) AS last_visit
                         FROM customers c LEFT JOIN reservations r ON r.customer_id=c.id
                         GROUP BY c.id ORDER BY c.id DESC""", (datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"),)*2)]
+                    finance_links.schema(c)
+                    totals={v[0]:v[1:] for v in c.execute("""
+                        SELECT r.customer_id,COUNT(*),SUM(r.party_size),SUM(f.sales),COUNT(f.sales)
+                        FROM reservations r LEFT JOIN (
+                            SELECT reservation_id,SUM(sales) AS sales FROM finance_receipt_links
+                            WHERE status='confirmed' GROUP BY reservation_id
+                        ) f ON f.reservation_id=r.id
+                        WHERE r.status='CONFIRMED' AND r.visit_at<? AND r.amount>1
+                        AND COALESCE(r.course_name,'') NOT LIKE '決済テスト%'
+                        GROUP BY r.customer_id""",(datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"),))}
+                    for person in rows:
+                        if person['id'] in totals:
+                            person['ranking']=totals[person['id']]
                     booking_blocks.annotate(c, rows)
                     tablecheck_import.visit_summaries(c, rows, datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%dT%H:%M"))
                     return self.send_json(rows)
@@ -3894,6 +3910,9 @@ class Handler(
             # Older databases may not have either optional notification table yet.
             tables = {item[0] for item in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             by_id = {row["id"]: row for row in rows}
+            for rid,memo,channel,state in c.execute("SELECT reservation_id,memo,channel,state FROM booking_declines"):
+                if rid in by_id:
+                    by_id[rid].update(decline_memo=memo,decline_delivery=channel+'・'+state)
             for rid, event in c.execute("SELECT reservation_id,event FROM checkout_steps"):
                 if rid in by_id:
                     by_id[rid].setdefault("checkout_steps",[]).append(event)
@@ -5427,9 +5446,19 @@ class Handler(
             confirmed = deliver_confirmation(confirmed)
             return self.send_json({"ok": True, "confirmation_email_sent": bool(confirmed.get("confirmation_sent_at"))})
 
-        if p.startswith("/api/reservations/") and p.endswith("/cancel"):
+        decline = re.fullmatch(r"/api/reservations/([0-9]{1,18})/decline",p)
+        if decline or (p.startswith("/api/reservations/") and p.endswith("/cancel")):
             if not self.auth():
                 return self.send_json({"error": "unauthorized"}, 401)
+            if decline:
+                if self.headers.get_content_type()!='application/json' or self.headers.get('Sec-Fetch-Site','same-origin')!='same-origin':
+                    return self.send_json({'error':'送信元を確認してください'},403)
+                try:
+                    request=self.read_json()
+                    memo=request.get('memo','').strip()
+                    if len(memo)>1000:raise ValueError()
+                except (ValueError,AttributeError,TypeError):
+                    return self.send_json({'error':'メモは1000文字以内で入力してください'},400)
             try:
                 rid = int(p.split("/")[3])
             except ValueError:
@@ -5440,6 +5469,21 @@ class Handler(
                 row = c.execute("SELECT * FROM reservations WHERE id=?", (rid,)).fetchone()
                 if not row:
                     return self.send_json({"error": "not found"}, 404)
+                if decline:
+                    visit=datetime.fromisoformat(row['visit_at'])
+                    if row['status'] not in ('PENDING','INVOICED','ERROR','CONFIRMED') or row['visit_at']<=datetime.now(timezone(timedelta(hours=9))).strftime('%Y-%m-%dT%H:%M'):
+                        return self.send_json({'error':'今後の有効な予約のみ対象です'},409)
+                    address=(row['email'] or '').strip()
+                    channel='メール' if address else 'SMS'
+                    address=address or (row['phone'] or '').strip()
+                    if not address:return self.send_json({'error':'連絡先が未登録です'},409)
+                    day='月火水木金土日'[visit.weekday()]
+                    body=(f"{row['guest_name']}様\n\nこのたびは西天満つきやにご予約のお申し込みをいただき、誠にありがとうございます。\n\n"
+                          f"誠に恐縮ではございますが、{visit.month}月{visit.day}日（{day}）{visit.hour}時{visit.minute:02d}分のご予約は、お受けいたしかねます。ご希望に添えず、申し訳ございません。\n\n何卒ご理解賜りますようお願い申し上げます。\n\n西天満つきや")
+                    preview=dict(channel=channel,address=address,body=body,status=row['status'],amount=row['amount'],updated=row['updated_at'])
+                    if request.get('preview') is True:return self.send_json(preview)
+                    if request.get('confirm')!=preview:return self.send_json({'error':'予約が変更されました。再確認してください'},409)
+                    c.execute("INSERT INTO booking_declines VALUES(?,?,?,?)",(rid,memo,channel,'送信結果要確認'))
                 if row["status"] == "CANCELLED":
                     return self.send_json({"ok": True})
                 if row["status"] not in ("PENDING", "INVOICED", "ERROR", "CONFIRMED"):
@@ -5465,20 +5509,29 @@ class Handler(
                             return self.send_json({"error": "Squareの支払状態を確認してください"}, 409)
                     except Exception:
                         return self.send_json({"error": "請求書を停止できませんでした"}, 502)
-                c.execute("UPDATE reservations SET status='CANCELLED',staff_seen_at=NULL,cancellation_reason='MANUAL',cancelled_at=?,updated_at=? WHERE id=?",
-                          (now_iso(), now_iso(), rid))
-                if row["payment_method"] == "BANK":
+                c.execute("UPDATE reservations SET status='CANCELLED',staff_seen_at=NULL,cancellation_reason=?,cancelled_at=?,updated_at=? WHERE id=?",
+                          ('DECLINED' if decline else 'MANUAL',now_iso(), now_iso(), rid))
+                if row["payment_method"] == "BANK" and not decline:
                     bank_transfer.enqueue(c,row,sys.modules[__name__],"cancelled")
                 if row["status"] == "CONFIRMED":
                     now = datetime.now(timezone(timedelta(hours=9)))
                     visit = datetime.fromisoformat(row["visit_at"])
                     if visit.tzinfo is None:
                         visit = visit.replace(tzinfo=now.tzinfo)
-                    fee = row["amount"] if now.date() >= visit.astimezone(now.tzinfo).date() - timedelta(days=3) else 0
+                    fee = row["amount"] if not decline and now.date() >= visit.astimezone(now.tzinfo).date() - timedelta(days=3) else 0
                     refunds.enqueue(c, row, fee, now_iso())
                     if customer_party.paid_history(c, rid):
                         c.execute("UPDATE cancellation_refunds SET status='MANUAL' WHERE reservation_id=? AND amount>0", (rid,))
                 c.commit()
+                if decline:
+                    try:
+                        if channel=='メール':
+                            guest_service.send_email(sys.modules[__name__],address,body,subject='ご予約についてのご連絡｜西天満つきや')
+                        else:send_sms(address,body=body)
+                    except Exception:
+                        return self.send_json({'result':'予約取消済み・送信結果要確認。重複送信にご注意ください。'})
+                    with c:c.execute("UPDATE booking_declines SET state='送信受付済み' WHERE reservation_id=?",(rid,))
+                    return self.send_json({'result':'予約取消済み・'+channel+'送信受付済み。入金済みの場合は返金状況をご確認ください。'})
                 return self.send_json({"ok": True})
             finally:
                 c.close()

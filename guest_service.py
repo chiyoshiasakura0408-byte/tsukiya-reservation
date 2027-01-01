@@ -215,12 +215,29 @@ def send_email(app,to,body,reservation=None,*,subject=None):
     if reservation is not None:email_sms.accepted(app,reservation,message,'guest-service')
 
 
+def vip_reminder(r):
+    return r.get('source')=='CONCIERGE_LINE' or str(r.get('public_request_id') or '').startswith('vip-request:') or (r.get('source')=='DIRECT' and r.get('vip_booking')==1)
+
+
+def vip_target(c,r):
+    key=str(r.get('public_request_id') or '')
+    query="""SELECT u.user_id FROM concierge_customers u JOIN vip_access a ON a.user_id=u.user_id
+             WHERE u.customer_id=? AND a.customer_id=u.customer_id AND a.status='approved'
+             AND u.active=1 AND u.stopped=0 AND u.user_id LIKE 'U%'"""
+    args=[r.get('customer_id')]
+    if key.startswith('vip-request:'):
+        query+=' AND u.user_id=(SELECT user_id FROM vip_liff_requests WHERE request_id=?)'
+        args.append(key.split(':',1)[1])
+    rows=c.execute(query,args).fetchall()
+    return rows[0][0] if len(rows)==1 else None
+
+
 def deliver(app):
     with LOCK:
         c=connect(app)
         try:
             if bot.setting(c,'care_enabled')!='1':return
-            rows=c.execute("SELECT * FROM guest_jobs WHERE state IN ('pending','blocked') AND due<=? ORDER BY created LIMIT 30",(time.time(),)).fetchall()
+            rows=c.execute("SELECT * FROM guest_jobs WHERE state IN ('pending','blocked') AND due<=? ORDER BY state='blocked',due,created LIMIT 30",(time.time(),)).fetchall()
             for job in rows:
                 body=json.loads(job['body']);r=None
                 if job['reservation_id']:
@@ -246,8 +263,8 @@ def deliver(app):
                     if not eligible:
                         with c:c.execute("UPDATE guest_jobs SET state='cancelled' WHERE id=?",(job['id'],))
                         continue
-                # VIP automatic care is disabled, including email/SMS fallback.
-                if job['kind']=='sake' or (r and r.get('source')=='CONCIERGE_LINE' and job['kind']!='staff-sake'):
+                vip=job['kind']=='reminder' and vip_reminder(r)
+                if job['kind']=='sake' or (r and r.get('source')=='CONCIERGE_LINE' and job['kind'] not in ('staff-sake','reminder')):
                     with c:c.execute("UPDATE guest_jobs SET state='cancelled' WHERE id=?",(job['id'],))
                     continue
                 user=None;channel='customer'
@@ -255,6 +272,7 @@ def deliver(app):
                     import line_delivery
                     user=line_delivery.TARGET;channel='owner'
                 elif job['kind']=='sake':user=body['user_id']
+                elif vip:user=vip_target(c,r)
                 elif r.get('customer_id') and bot.setting(c,'enabled')=='1':
                     target=c.execute("SELECT user_id FROM concierge_customers WHERE customer_id=? AND active=1 AND user_id NOT LIKE 'ig:%'",(r['customer_id'],)).fetchone()
                     user=target[0] if target else None
@@ -264,8 +282,8 @@ def deliver(app):
                     with c:
                         delivery_id=bot.enqueue(c,user,messages,channel=channel,kind='guest-service')
                         c.execute("UPDATE guest_jobs SET state='queued',channel=?,delivery_id=?,error=NULL WHERE id=?",('LINE',delivery_id,job['id']))
-                elif job['kind'] in ('sake','staff-sake'):
-                    with c:c.execute("UPDATE guest_jobs SET state='blocked',error='LINE未接続' WHERE id=?",(job['id'],))
+                elif vip or job['kind'] in ('sake','staff-sake'):
+                    with c:c.execute("UPDATE guest_jobs SET state='blocked',due=strftime('%s','now')+300,error='LINE未接続' WHERE id=?",(job['id'],))
                 else:
                     destination='email' if r.get('email') else 'sms' if r.get('phone') else None
                     if not destination:
@@ -300,6 +318,9 @@ def validate_delivery(c,delivery_id):
     body=json.loads(job['body'])
     r=c.execute('SELECT * FROM reservations WHERE id=?',(job['reservation_id'],)).fetchone() if job['reservation_id'] else None
     if job['reservation_id'] and (not r or r['status']!='CONFIRMED' or body.get('visit_at') and body['visit_at']!=r['visit_at']):return False
+    if job['kind']=='reminder' and vip_reminder(dict(r)):
+        recipient=c.execute('SELECT user_id FROM concierge_outbox WHERE id=?',(delivery_id,)).fetchone()
+        if not recipient or not recipient[0] or recipient[0]!=vip_target(c,dict(r)):return False
     now=datetime.now(bot.JST)
     if job['kind']=='reminder' and r['visit_at'][:10]!=(now.date()+timedelta(days=3)).isoformat():return False
     if job['kind'] in ('sake','staff-sake'):
