@@ -10,7 +10,7 @@
 <details id="ranking" class="card" style="margin-bottom:14px">
 <summary style="cursor:pointer;font-weight:bold">VIP候補 ｜ 来店者ランキング</summary>
 <p class="muted">来店回数は旧TableCheckを含みます。旧最終来店日までの重複は多い方の回数を採用。延べ人数と使用額は現行台帳の来店時刻を過ぎた確定予約のうち確認できた分です。予約ごとに確定伝票合計と入金済み前受金の高い方を計上します。予約拒否・要確認の方は除外しています。</p>
-<label>並び順 <select id="rankOrder" onchange="renderRanking()"><option value="0">来店回数順</option><option value="1">延べ人数順</option><option value="2">使用額順</option></select></label>
+<p><strong>来店回数順・同じ回数は同順位</strong>　人数と使用額は参考値です。「一部」は記録のある分のみを示します。</p>
 <div style="overflow:auto;max-height:55vh" id="rankList">集計中…</div></details>
 <section class="card" style="margin-bottom:14px"><h2>パスキー登録状況</h2>
 <div style="display:flex;gap:14px;flex-wrap:wrap;margin:12px 0"><div style="flex:1;min-width:75px">登録者数<strong id="pk0" style="display:block;font-size:1.35rem">—</strong></div><div style="flex:1;min-width:75px">利用者数<strong id="pk1" style="display:block;font-size:1.35rem">—</strong></div><div style="flex:1;min-width:75px">登録率<strong id="pk2" style="display:block;font-size:1.35rem">—</strong></div></div>
@@ -53,12 +53,13 @@ async function loadPasskeyStats(){
 }
 if(location.hash==='#ranking')$('ranking').open=true;
 function renderRanking(){
- const key=Number($('rankOrder').value);
+ let rank=0;
  const rows=customers.filter(c=>c.ranking&&!c.booking_blocked&&!c.suspect_owner)
- .sort((a,b)=>(b.ranking[key]??-1)-(a.ranking[key]??-1)||b.ranking[0]-a.ranking[0]||a.id-b.id);
+ .sort((a,b)=>b.ranking[0]-a.ranking[0]||a.id-b.id);
  $('rankList').innerHTML=rows.length?'<table style="width:100%;white-space:nowrap;text-align:right"><thead><tr><th>順位</th><th>お名前</th><th>来店</th><th>延べ人数</th><th>使用額</th><th>うち事前決済</th><th>旧台帳加算</th><th>金額未確認</th></tr></thead><tbody>'+rows.map((c,i)=>{
  const [n,p,y,k,legacy,paid]=c.ranking;
- return `<tr><td>${i+1}</td><td><button onclick="showCustomer(${Number(c.id)})">${esc(c.name)}</button></td><td>${n}回</td><td>${p==null?'未確認':p+'名'}</td><td>${y==null?'未確認':Number(y).toLocaleString('ja-JP')+'円'}</td><td>${p==null?'未確認':paid.toLocaleString('ja-JP')+'円'}</td><td>${legacy}回</td><td>${n-k}件</td></tr>`
+ if(!i||rows[i-1].ranking[0]!==n)rank=i+1;
+ return `<tr><td>${rank}位</td><td><button onclick="showCustomer(${Number(c.id)})">${esc(c.name)}</button></td><td>${n}回</td><td>${p==null?'未確認':p+'名'+(legacy?'（一部）':'')}</td><td>${y==null?'未確認':Number(y).toLocaleString('ja-JP')+'円'+(n>k?'（一部）':'')}</td><td>${p==null||(!paid&&n>k)?'未確認':paid.toLocaleString('ja-JP')+'円'+(legacy?'（一部）':'')}</td><td>${legacy}回</td><td>${n-k}件</td></tr>`
  }).join('')+'</tbody></table>':'対象の来店履歴がありません。';
 }
 async function loadCustomers(){try{customers=await api('/api/customers');renderRanking();loadPasskeyStats();renderList();if(selectedId)await showCustomer(selectedId);loadVip()}catch(e){$('rankList').textContent=e.message;$('message').textContent=e.message}}
