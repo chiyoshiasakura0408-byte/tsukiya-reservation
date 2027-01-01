@@ -140,11 +140,39 @@ input#changePartySize{box-sizing:border-box;width:72px;min-height:44px;margin-in
 </main>
 <script>
 const $=id=>document.getElementById(id);
-let reservations=[],unpaid=[];
+let reservations=[],unpaid=[],invoiceVersion=0,invoicePending=false,loadVersion=0;
+function updatePaymentBadges(){
+ const byId=new Map(reservations.map(r=>[Number(r.id),r]));
+ for(const badge of document.querySelectorAll('[data-payment-id]')){
+  const r=byId.get(Number(badge.dataset.paymentId));
+  if(r)badge.innerHTML=paymentLabel(r);
+ }
+}
+let lastInvoices='',lastChecked=0;
+async function refreshInvoiceBadges(background=false){
+ const ids=JSON.stringify(reservations.filter(r=>r.status==='INVOICED').map(r=>[r.id,r.square_invoice_id]));
+ if(background&&ids===lastInvoices&&Date.now()-lastChecked<300000)return;
+ lastInvoices=ids;lastChecked=Date.now();
+ const version=++invoiceVersion;
+ unpaid=[];
+ invoicePending=reservations.some(r=>r.status==='INVOICED');
+ updatePaymentBadges();
+ if(!invoicePending)return;
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),20000);
+ try{
+  const rows=await api('/api/unpaid-invoices',{signal:controller.signal});
+  if(version===invoiceVersion&&Array.isArray(rows))unpaid=rows;
+ }catch(e){/* The badge stays explicitly unverified. */}
+ finally{
+  clearTimeout(timeout);
+  if(version===invoiceVersion){invoicePending=false;updatePaymentBadges()}
+ }
+}
 const escapeHtml=value=>String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 function requestItems(r){return String(r.celebration_items||'').split(',').map(x=>x.trim()).filter(x=>x&&/花束|ケーキ/.test(x))}
 function renderRequestAlerts(){const day=$('day').value;const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const rows=reservations.filter(r=>r.status!=='CANCELLED'&&String(r.visit_at||'').slice(0,10)===day&&requestItems(r).length).sort((a,b)=>String(a.visit_at).localeCompare(String(b.visit_at))||Number(a.id)-Number(b.id));const panel=$('requestAlerts');panel.hidden=!rows.length;panel.innerHTML=rows.map(r=>`<button type="button" onclick="showSeatDetail(${Number(r.id)})">✅ ${day===today?'本日':escapeHtml(day)}ご予約の${escapeHtml(r.guest_name)}様より、${escapeHtml(requestItems(r).join('・'))}のリクエストがあります。予約詳細からご確認ください。</button>`).join('')}
-function paymentLabel(r){if(r.customer_party_change?.state==='OPEN')return r.customer_party_change.balance>0?`人数変更・追加精算 ${yen(r.customer_party_change.balance)}`:`人数変更・返金確認 ${yen(-r.customer_party_change.balance)}`;if(r.additional_unpaid>0)return `差額未決済 ${yen(r.additional_unpaid)}`;if(r.source==='WEB_CARD'&&r.status!=='CONFIRMED'&&r.status!=='CANCELLED')return ({HOLD:'カード入力待ち・席を一時確保',PAYING:'決済結果確認中',UNKNOWN:'決済照合待ち・再請求禁止',REVIEW:'決済・予約の照合要確認'}[r.web_checkout_state]||'Webカード決済を確認中');if(r.source==='DIRECT'&&r.status==='CONFIRMED')return '予約確定・当日精算';if(r.status==='CONFIRMED')return r.payment_source==='BANK'?'銀行入金済':r.payment_source==='SQUARE'?'Square決済済':'予約確定';if(r.status==='INVOICED'){const invoice=unpaid.find(x=>Number(x.id)===Number(r.id));return invoice?`Square ${invoice.square_status==='UNPAID'?'未決済':escapeHtml(invoice.square_status)}`:'Square請求済'}return ({PENDING:'請求前',ERROR:'要確認'}[r.status]||escapeHtml(r.status))}
+function paymentLabel(r){if(r.customer_party_change?.state==='OPEN')return r.customer_party_change.balance>0?`人数変更・追加精算 ${yen(r.customer_party_change.balance)}`:`人数変更・返金確認 ${yen(-r.customer_party_change.balance)}`;if(r.additional_unpaid>0)return `差額未決済 ${yen(r.additional_unpaid)}`;if(r.source==='WEB_CARD'&&r.status!=='CONFIRMED'&&r.status!=='CANCELLED')return ({HOLD:'カード入力待ち・席を一時確保',PAYING:'決済結果確認中',UNKNOWN:'決済照合待ち・再請求禁止',REVIEW:'決済・予約の照合要確認'}[r.web_checkout_state]||'Webカード決済を確認中');if(r.source==='DIRECT'&&r.status==='CONFIRMED')return '予約確定・当日精算';if(r.status==='CONFIRMED')return r.payment_source==='BANK'?'銀行入金済':r.payment_source==='SQUARE'?'Square決済済':'予約確定';if(r.status==='INVOICED'){if(invoicePending)return 'Square照会中';const invoice=unpaid.find(x=>Number(x.id)===Number(r.id)&&x.square_invoice_id===r.square_invoice_id);return ({UNPAID:'Square未決済',PAID:'Square入金済・予約反映待ち',PARTIALLY_PAID:'Square一部入金',CANCELED:'Square請求取消・要確認'})[invoice?.square_status]||'Square請求済・決済状況要確認'}return ({PENDING:'請求前',ERROR:'要確認'}[r.status]||escapeHtml(r.status))}
 let blocks=[],selectedBlocks=new Set(),selectedBlockedId=null,blockArea='COUNTER';
 const blockKey=(time,area,num)=>`${time}|${area}|${num}`;
 function blockFor(time,area,num){return blocks.find(b=>b.time_text===time&&b.seating_area===area&&Number(b.seat_number)===num)}
@@ -251,7 +279,7 @@ function enableBlockDragging(){
   },true);
 }
 enableBlockDragging();
-function seat(r,time,area,num,table=null){const block=blockFor(time,area,num),key=blockKey(time,area,num),chosen=block?selectedBlockedId===Number(block.id):selectedBlocks.has(key);if(block)return `<button class="seat blocked ${chosen?'selected':''}" onclick="selectBlock('${time}','${area}',${num})" aria-label="${time} ${area} ブロック解除を選択">ブロック中${block.note?`<div class="meta">${escapeHtml(block.note)}</div>`:''}</button>`;if(!r)return emptyBoardSeat(time,area,num,chosen,table);return `<button ${roomDropAttributes(area,r.private3_table,r.id)} class="seat busy ${r.status==='CONFIRMED'?'confirmed':''}" onclick="showSeatDetail(${Number(r.id)})" aria-label="${escapeHtml(r.guest_name)}様の予約詳細"><div class="name">${requestItems(r).length?'<span class="request-marker" aria-label="花束・ケーキのリクエストあり">✅</span>':''}${escapeHtml(r.guest_name)}</div>${r.vip_through?'<div class="meta">通し '+escapeHtml(r.visit_at.slice(11,16))+'〜23:00</div>':r.special_meal_count!=null?'<div class="meta">時間指定予約 '+escapeHtml(r.visit_at.slice(11,16))+'</div>':!['18:00','20:30'].includes(r.visit_at.slice(11,16))?'<div class="meta">開始 '+escapeHtml(r.visit_at.slice(11,16))+'</div>':''}<div class="meta">${escapeHtml(r.party_size)}名 · ¥${Number(r.amount||0).toLocaleString()}</div><span class="badge ${escapeHtml(r.status)}">${paymentLabel(r)}</span></button>`}
+function seat(r,time,area,num,table=null){const block=blockFor(time,area,num),key=blockKey(time,area,num),chosen=block?selectedBlockedId===Number(block.id):selectedBlocks.has(key);if(block)return `<button class="seat blocked ${chosen?'selected':''}" onclick="selectBlock('${time}','${area}',${num})" aria-label="${time} ${area} ブロック解除を選択">ブロック中${block.note?`<div class="meta">${escapeHtml(block.note)}</div>`:''}</button>`;if(!r)return emptyBoardSeat(time,area,num,chosen,table);return `<button ${roomDropAttributes(area,r.private3_table,r.id)} class="seat busy ${r.status==='CONFIRMED'?'confirmed':''}" onclick="showSeatDetail(${Number(r.id)})" aria-label="${escapeHtml(r.guest_name)}様の予約詳細"><div class="name">${requestItems(r).length?'<span class="request-marker" aria-label="花束・ケーキのリクエストあり">✅</span>':''}${escapeHtml(r.guest_name)}</div>${r.vip_through?'<div class="meta">通し '+escapeHtml(r.visit_at.slice(11,16))+'〜23:00</div>':r.special_meal_count!=null?'<div class="meta">時間指定予約 '+escapeHtml(r.visit_at.slice(11,16))+'</div>':!['18:00','20:30'].includes(r.visit_at.slice(11,16))?'<div class="meta">開始 '+escapeHtml(r.visit_at.slice(11,16))+'</div>':''}<div class="meta">${escapeHtml(r.party_size)}名 · ¥${Number(r.amount||0).toLocaleString()}</div><span data-payment-id="${Number(r.id)}" class="badge ${escapeHtml(r.status)}">${paymentLabel(r)}</span></button>`}
 function emptyBoardSeat(time,area,num,chosen=false,table=null){
   const mode=!$('blockCard').hidden&&blockArea===(area==='COUNTER'?'COUNTER':'PRIVATE');
   const label=area==='COUNTER'?`カウンター${num}番`:areaLabel({seating_area:area,private3_table:table});
@@ -771,7 +799,7 @@ async function loadOwnerNotices(){
  const detail=document.createElement('button');detail.type='button';detail.textContent='送信履歴';detail.onclick=async()=>{try{const h=await api('/api/reservation-notifications?reservation_id='+n.reservation_id);const history=document.createElement('p');history.style.whiteSpace='pre-wrap';history.textContent=h.history.length?h.history.map(a=>`${new Date(a.started*1000).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})} ／ ${a.attempt}回目 ／ HTTP ${a.http_status||'未確認'} ／ ${a.outcome}\n${a.message||''}\n受付ID：${a.accepted_request_id||a.request_id||'未記録'}`).join('\n\n'):'旧処理の詳細履歴はありません。再送前に本番ログとの照合が必要です。';box.append(history);detail.remove()}catch(e){$('ownerNoticeSummary').textContent=e.message}};box.append(detail);$('ownerNoticeRows').append(box)}
  }catch(e){$('ownerNoticeSummary').textContent='通知状況を取得できませんでした。'+e.message}
 }
-async function load(){loadOwnerNotices();try{reservations=await api('/api/reservations');const blocksLoaded=await loadBlocks();renderNewReservations();renderOnline();try{unpaid=await api('/api/unpaid-invoices',{signal:AbortSignal.timeout(12000)});$('status').textContent='予約とSquareの決済状態を更新しました'}catch(e){unpaid=[];$('status').textContent='予約を表示中。Squareの現在状態は取得できませんでした'}renderNotifications();if(!document.body.classList.contains('snapshot'))checkAvailability();document.body.dataset.snapshotReady=blocksLoaded?'true':'false'}catch(e){$('status').textContent=`予約を取得できません：${e.message}`}}
+async function load(){const version=++loadVersion;loadOwnerNotices();try{const latest=await api('/api/reservations');if(version!==loadVersion)return;reservations=latest;$('status').textContent='予約一覧を更新しました。';refreshInvoiceBadges();const blocksLoaded=await loadBlocks();if(version!==loadVersion)return;renderNewReservations();renderOnline();renderNotifications();if(!document.body.classList.contains('snapshot'))checkAvailability();document.body.dataset.snapshotReady=blocksLoaded?'true':'false'}catch(e){$('status').textContent=`予約を取得できません：${e.message}`}}
 
 function showNewReservations(){$('newReservations').hidden=false;renderNewReservations();$('newReservations').scrollIntoView({behavior:'smooth',block:'start'})}
 function showOnline(){$('onlineList').hidden=false;renderOnline();$('onlineList').scrollIntoView({behavior:'smooth',block:'start'})}
@@ -1178,10 +1206,12 @@ function editingReservation(){
 async function pollOnlineReservations(){
   if(snapshotMode||document.hidden||notificationPollBusy||editingReservation())return;
   notificationPollBusy=true;
+  const version=loadVersion;
   try{
     const latest=await api('/api/reservations');
-    if(editingReservation())return;
+    if(editingReservation()||version!==loadVersion)return;
     reservations=latest;
+    refreshInvoiceBadges(true);
     renderNotifications();renderNewReservations();renderOnline();render();
   }catch(e){/* Keep the last successful display on temporary network failures. */}
   finally{notificationPollBusy=false}
