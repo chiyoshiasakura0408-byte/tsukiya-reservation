@@ -12,6 +12,7 @@ import bank_transfer
 import payment_terms
 import cancellation_emails
 import booking_blocks
+import phone_desk
 from email.utils import formataddr, parseaddr
 import calendar_sync
 import calendar_auth
@@ -693,7 +694,7 @@ def normalize_jp_phone(phone):
     return p
 
 
-def send_sms(phone, payment_url=None, *, body=None):
+def send_sms(phone, payment_url=None, *, body=None, status_callback=None):
     if not TWILIO_ACCOUNT_SID:
         raise RuntimeError(
             "TWILIO_ACCOUNT_SID が未設定です"
@@ -732,7 +733,8 @@ def send_sms(phone, payment_url=None, *, body=None):
         {
             "To": to_number,
             "From": TWILIO_FROM_NUMBER,
-            "Body": message_body
+            "Body": message_body,
+            **({"StatusCallback": status_callback} if status_callback else {})
         }
     ).encode("utf-8")
 
@@ -771,7 +773,7 @@ def send_sms(phone, payment_url=None, *, body=None):
     try:
         with urllib.request.urlopen(
             req,
-            timeout=30
+            timeout=6 if status_callback else 30
         ) as res:
             return json.loads(
                 res.read().decode("utf-8")
@@ -3189,7 +3191,7 @@ class Handler(
         fmt,
         *args
     ):
-        if self.path.startswith("/line-image/"):
+        if self.path.startswith(("/line-image/",phone_desk.ROOT)):
             return
         print(
             "%s - - [%s] %s"
@@ -3243,7 +3245,7 @@ class Handler(
         if loader and 'aria-label="管理画面"' not in text and "</head>" in text and "/crab-loader.js" not in text:
             text = text.replace("</head>", "<script>" + (BASE / "public" / "crab-loader.js").read_text() + "</script></head>", 1)
         if 'aria-label="管理画面"' in text:
-            text = text.replace('<a href="/customers">顧客管理</a>', '<a href="/customers">顧客管理</a><a href="/customers#ranking">VIP候補</a>',1)
+            text = text.replace('<a href="/customers">顧客管理</a>', '<a href="/customers">顧客管理</a><a href="/customers#ranking">VIP候補</a><a href="/phone-desk">予約電話</a>',1)
             text += "<script>" + (BASE / "public" / "refund-badge.js").read_text() + "</script>"
             text += "<script>" + (BASE / "public" / "party-adjustments.js").read_text() + "</script>"
         payment_page = urlparse(self.path).path in ("/book", "/book-en", "/book.html", "/book-en.html", "/passkey-enroll")
@@ -3730,6 +3732,8 @@ class Handler(
                 )
             )
 
+        if p == phone_desk.ADMIN:
+            return phone_desk.admin(self,sys.modules[__name__])
         if p in ("/admin", "/admin/"):
             return self.redirect("/reservations")
 
@@ -4226,6 +4230,10 @@ class Handler(
             self.close_connection = True
             return self.send_json({"error": "request too large"}, 413)
 
+        if p.startswith(phone_desk.ROOT):
+            return phone_desk.webhook(self,sys.modules[__name__])
+        if p == "/api/phone-desk":
+            return phone_desk.admin(self,sys.modules[__name__],refresh=True)
         if p == "/api/public/waitlist":
             return booking_upgrade.handle_wait(self,sys.modules[__name__])
         if p == "/webhooks/guest-line":
@@ -6208,6 +6216,7 @@ if __name__ == "__main__":
     threading.Thread(target=concierge.loop, args=(DB,), daemon=True).start()
     threading.Thread(target=line_reservations.loop, args=(sys.modules[__name__],), daemon=True).start()
     threading.Thread(target=calendar_sync.loop, args=(DB,), daemon=True).start()
+    threading.Thread(target=phone_desk.inspect_account,args=(sys.modules[__name__],),daemon=True).start()
     threading.Thread(target=duplicate_alert_loop,daemon=True).start()
     threading.Thread(target=expiry_loop, daemon=True).start()
     threading.Thread(target=marketing.archive_loop, args=(sys.modules[__name__],), daemon=True).start()

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>予約電話｜西天満つきや</title>
+<style>
+:root{--ink:#102b46;--line:#e4dfd5;--muted:#55677a;--gold:#ac8548;--green:#176347}
+*{box-sizing:border-box}
+body{margin:0;background:#f6f4ef;color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN",sans-serif}
+header{background:var(--ink);color:white;border-bottom:3px solid var(--gold)}
+main,.bar{width:min(920px,100%);padding:20px;margin:auto}
+.bar,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.bar strong{font:19px "Hiragino Mincho ProN",serif;letter-spacing:.12em}
+a{color:inherit;text-underline-offset:4px}
+button,.filter{border-radius:9px;background:var(--ink);color:white;border:1px solid var(--ink);padding:9px 17px;min-height:44px;font:inherit;cursor:pointer}
+button:disabled{opacity:.55}
+h1,h2,p,dl,dd{margin:0}h1{font-size:25px}h2{font-size:18px}
+section,details{background:white;border-radius:14px;border:1px solid var(--line);margin:16px 0;padding:18px}
+summary{cursor:pointer;font-weight:650}small,.hint,dt{color:var(--muted);font-size:13px}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:12px 20px;margin-block:16px}
+dd{overflow-wrap:anywhere;font-weight:600}
+.good{color:var(--green)}.bad{color:#9d431c}
+output{display:block;overflow-wrap:anywhere;user-select:all;background:#f6f4ef;padding:10px;border-radius:7px;margin-bottom:8px;font-size:14px}
+ol{padding-left:22px}li{margin:10px 0}
+#history article{border-top:1px solid var(--line);padding:14px 0;display:grid;grid-template-columns:115px 1fr auto;gap:10px;align-items:center;overflow-wrap:anywhere}
+article a{font-weight:600;font-variant-numeric:tabular-nums}
+article span{display:block}
+article b{font-size:13px;padding:5px 10px;background:#f2f4f7;border-radius:8px}
+article b.bad{background:#fff0e2}
+.filter{font-size:14px;color:var(--ink);background:white;padding:7px 12px;border-color:#d3d9df}
+.filter[aria-pressed=true]{background:#e7eef7;border-color:var(--ink)}
+#history{margin-top:14px}#alert{color:#98381c;margin-top:8px}
+@media(max-width:600px){main,.bar{padding:15px}section,details{padding:14px}#history article{grid-template-columns:1fr auto;gap:4px}article small{grid-column:1/-1}article b{max-width:136px}.bar strong{font-size:16px}}
+</style>
+</head>
+<body>
+<header><div class="bar"><strong>西天満 つきや</strong><a href="/reservations">予約管理へ戻る</a></div></header>
+<main>
+<div class="row"><div><h1>予約電話</h1><p class="hint" id="updated" aria-live="polite"></p></div><button id="reload">更新</button></div>
+<p id="alert" role="alert"></p>
+<section><div class="row"><h2>電話の接続状況</h2><strong id="state">確認中</strong></div>
+<dl id="facts"></dl><p id="next"></p></section>
+<details id="setup"><summary>開通手順と着信時の操作</summary>
+<ol><li><a href="https://console.twilio.com/" rel="noopener noreferrer" target="_blank">Twilio Console</a> で契約の有効状態と、日本への音声発信許可を確認。国内の音声番号がない場合は、本人確認の審査後に専用番号を取得します。</li>
+<li>専用番号の「A call comes in」で Webhook と HTTP POST を選び、下のURLを設定します。他の用途で使用中の番号は変更しないでください。
+<output id="url"></output><button id="copy">URLをコピー</button></li>
+<li>30秒ほど待ち、この画面で「更新」を押します。まず専用番号に直接電話して、応答・不在・話し中・留守電を確認します。</li>
+<li>朝倉さんがiPhoneで応答後、音声に従って「1」を押すと通話が始まります。不在時、お客様は「1」で予約URLのSMS、「2」で折り返しを希望できます。案内は連絡可能な番号と設定に応じて変わります。</li>
+<li>ボイスワープの現在の転送先を控え、テスト時にだけ専用番号へ切り替えます。発信者の携帯番号、SMSの宛先、LINE通知先を確認します。問題があれば元の転送先へ戻してください。</li></ol>
+<p class="hint">店舗側の転送設定や実際の受信は、この画面から判定できません。非通知・国内携帯以外・予約拒否対象へのSMS送信は行いません。</p></details>
+<section><div class="row"><h2>着信履歴</h2><button id="filter" class="filter" aria-pressed="false">折り返し希望のみ</button></div>
+<p class="hint">直近90日間の最新100件・日本時間</p><div id="history"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let calls=[],only=false;
+const labels={ringing:'呼び出し中',menu:'案内中',missed:'不在・希望なし',answered:'応答',limit:'SMS送信上限',repeat:'重複受付を抑止'};
+const states={accepted:'受付済み',queued:'待機中',sending:'送信中',sent:'送信済み',delivered:'配信済み',failed:'失敗',undelivered:'未達',unknown:'要確認',pending:'待機中',cancelled:'取消'};
+function add(parent,tag,value,cls=''){const e=document.createElement(tag);e.textContent=value;e.className=cls;parent.append(e);return e}
+function historyList(){
+ const list=$('history');list.replaceChildren();
+ for(const c of calls.filter(c=>!only||c.stage==='callback')){
+  const a=add(list,'article','');add(a,'small',c.time);
+  const who=add(a,'div','');if(c.name)add(who,'span',c.name);
+  if(c.caller)add(who,'a',c.caller).href='tel:'+c.caller;else add(who,'span','番号取得不可');
+  let label=labels[c.stage]||'要確認';
+  if(c.stage==='sms')label='SMS '+(states[c.sms_status]||'要確認');
+  if(c.stage==='callback')label='折り返し希望・LINE '+(states[c.notification]||'要確認');
+  add(a,'b',label,/失敗|未達|要確認|希望|上限/.test(label)?'bad':/配信済み|応答/.test(label)?'good':'');
+ }
+ if(!list.children.length)add(list,'p',only?'折り返し希望はありません。':'着信履歴はありません。','hint');
+}
+function show(d){
+ const ready=d.configured.length&&d.mobile&&d.account==='active'&&d.japan===true&&d.sms;
+ $('state').textContent=ready?'Twilio連携済み':'準備中';$('state').className=ready?'good':'bad';
+ $('facts').replaceChildren();
+ const fact=(k,v,ok)=>{const x=add($('facts'),'div','');add(x,'dt',k);add(x,'dd',v,ok?'good':'bad')};
+ fact('Twilio 契約',({active:'有効',suspended:'停止中',closed:'終了'})[d.account]||'未確認',d.account==='active');
+ fact('転送先 iPhone',d.mobile||'未設定',!!d.mobile);
+ fact('国内の音声番号',d.numbers===null?'照会できません':d.numbers.join(' ／ ')||(d.partial?'未確認':'なし'),d.numbers?.length);
+ fact('日本への発信',d.japan===null?'未確認':d.japan?'許可':'未許可',d.japan);
+ fact('SMS 送信元',d.sms?'設定あり':'未設定',d.sms);fact('朝倉さんの業務LINE',d.line?'設定あり':'未設定',d.line);
+ $('next').textContent=ready?'連携番号 '+d.configured.join(' ／ ')+'。店舗の転送とSMSの到着はテストでご確認ください。':'開通手順を確認してください。現在の店舗転送はそのままお使いください。';
+ $('url').textContent=d.webhook;$('updated').textContent='接続確認 '+new Date(d.checked*1000).toLocaleTimeString('ja-JP',{timeZone:'Asia/Tokyo'});
+ calls=d.calls;historyList();
+}
+async function refresh(){
+ $('reload').disabled=true;$('alert').textContent='';
+ try{
+  const r=await fetch('/api/phone-desk',{method:'POST',headers:{'X-Tsukiya-Action':'phone-desk'},signal:AbortSignal.timeout(18000)});
+  if(r.status===401){location.replace('/login');return}
+  if(!r.ok)throw Error();show(await r.json());
+ }catch{$('alert').textContent='最新情報を取得できません。時間をおいて更新してください。';$('state').textContent='未確認'}
+ finally{$('reload').disabled=false}
+}
+$('filter').onclick=()=>{only=!only;$('filter').setAttribute('aria-pressed',String(only));historyList()};
+$('reload').onclick=refresh;
+$('copy').onclick=async()=>{if(!$('url').textContent)return;try{await navigator.clipboard.writeText($('url').textContent);$('copy').textContent='コピーしました'}catch{$('copy').textContent='URLを長押ししてコピーしてください'}};
+refresh();
+</script></body></html>
