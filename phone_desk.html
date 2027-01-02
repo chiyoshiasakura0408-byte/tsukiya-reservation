@@ -41,7 +41,7 @@ article b.bad{background:#fff0e2}
 <section><div class="row"><h2>電話の接続状況</h2><strong id="state">確認中</strong></div>
 <dl id="facts"></dl><p id="next"></p></section>
 <details id="setup"><summary>開通手順と着信時の操作</summary>
-<ol><li><a href="https://console.twilio.com/" rel="noopener noreferrer" target="_blank">Twilio Console</a> で契約の有効状態と、日本への音声発信許可を確認。国内の音声番号がない場合は、本人確認の審査後に専用番号を取得します。</li>
+<ol><li><a href="https://console.twilio.com/" rel="noopener noreferrer" target="_blank">Twilio Console</a> で契約の有効状態と、日本への音声発信許可を確認。国内の音声番号がない場合は、Phone Numbers → Regulatory Compliance → Bundles で Japan / National（050）を選択。法人の本人確認が承認されたら、専用の音声番号を取得します。</li>
 <li>専用番号の「A call comes in」で Webhook と HTTP POST を選び、下のURLを設定します。他の用途で使用中の番号は変更しないでください。
 <output id="url"></output><button id="copy">URLをコピー</button></li>
 <li>30秒ほど待ち、この画面で「更新」を押します。まず専用番号に直接電話して、応答・不在・話し中・留守電を確認します。</li>
@@ -78,6 +78,9 @@ function show(d){
  fact('Twilio 契約',({active:'有効',suspended:'停止中',closed:'終了'})[d.account]||'未確認',d.account==='active');
  fact('転送先 iPhone',d.mobile||'未設定',!!d.mobile);
  fact('国内の音声番号',d.numbers===null?'照会できません':d.numbers.join(' ／ ')||(d.partial?'未確認':'なし'),d.numbers?.length);
+ const bundle={'twilio-approved':'承認済み','provisionally-approved':'仮承認','in-review':'審査中','pending-review':'審査待ち','draft':'下書き','twilio-rejected':'要修正','none':'申請なし'};
+ fact('050番号の本人確認',bundle[d.bundle]||'未確認',d.bundle==='twilio-approved');
+ fact('着信先の設定',d.configured.length?'連携済み':d.numbers===null?'未確認':'未設定',d.configured.length);
  fact('日本への発信',d.japan===null?'未確認':d.japan?'許可':'未許可',d.japan);
  fact('SMS 送信元',d.sms?'設定あり':'未設定',d.sms);fact('朝倉さんの業務LINE',d.line?'設定あり':'未設定',d.line);
  $('next').textContent=ready?'連携番号 '+d.configured.join(' ／ ')+'。店舗の転送とSMSの到着はテストでご確認ください。':'開通手順を確認してください。現在の店舗転送はそのままお使いください。';
@@ -87,7 +90,7 @@ function show(d){
 async function refresh(){
  $('reload').disabled=true;$('alert').textContent='';
  try{
-  const r=await fetch('/api/phone-desk',{method:'POST',headers:{'X-Tsukiya-Action':'phone-desk'},signal:AbortSignal.timeout(18000)});
+  const r=await fetch('/api/phone-desk',{method:'POST',headers:{'X-Tsukiya-Action':'phone-desk'},signal:AbortSignal.timeout(22000)});
   if(r.status===401){location.replace('/login');return}
   if(!r.ok)throw Error();show(await r.json());
  }catch{$('alert').textContent='最新情報を取得できません。時間をおいて更新してください。';$('state').textContent='未確認'}

@@ -165,10 +165,27 @@ class PhoneTest(unittest.TestCase):
                'voice_url':self.app.APP_BASE_URL+desk.ENTRY,'voice_method':'POST','capabilities':{'voice':True}}
         with patch.object(desk,'read_twilio',side_effect=[
             {'sid':self.app.TWILIO_ACCOUNT_SID,'status':'active'},
-            {'incoming_phone_numbers':[entry]}, {'low_risk_numbers_enabled':True}]):
+            {'incoming_phone_numbers':[entry]}, {'low_risk_numbers_enabled':True},{'results':[{'status':'twilio-approved'}]}]):
             desk.inspect_account(self.app)
         self.assertEqual(desk._snapshot['configured'],[self.voice])
         self.assertEqual(desk._snapshot['account'],'active')
+        self.assertEqual(desk._snapshot['bundle'],'twilio-approved')
+
+    def test_missing_number(self):
+        with patch.object(desk,'read_twilio',side_effect=[
+            {'sid':self.app.TWILIO_ACCOUNT_SID,'status':'active'}, {'incoming_phone_numbers':[]},
+            {'low_risk_numbers_enabled':True},{'results':[]}]):
+            desk.inspect_account(self.app)
+        self.assertEqual(desk._snapshot['bundle'],'none')
+        self.assertIsNone(self.post(desk.ENTRY).find('Dial'))
+
+    def test_unavailable_line(self):
+        self.app.concierge.setting.return_value=''
+        g=self.menu().find('Gather/Say').text
+        self.assertIn('1番を押してください',g)
+        self.assertNotIn('2番',g)
+        self.post(self.route('choose'),Digits='2')
+        self.app.concierge.enqueue.assert_not_called()
 
     def test_admin(self):
         h=Mock(headers=Message())

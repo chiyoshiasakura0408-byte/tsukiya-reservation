@@ -57,7 +57,7 @@ def inspect_account(app):
             return
         sid = app.TWILIO_ACCOUNT_SID
         root = 'https://api.twilio.com/2010-04-01/Accounts/'+sid
-        info = dict(account='unknown', numbers=None, japan=None, configured=[])
+        info = dict(account='unknown', numbers=None, japan=None, configured=[], bundle=None)
         if re.fullmatch('AC[0-9a-fA-F]{32}',sid) and app.TWILIO_AUTH_TOKEN:
             try:
                 meta = read_twilio(app,root+'.json')
@@ -86,11 +86,18 @@ def inspect_account(app):
                     info['japan'] = jp['low_risk_numbers_enabled']
             except Exception:
                 pass
+            try:
+                bundles = read_twilio(app,'https://numbers.twilio.com/v2/RegulatoryCompliance/Bundles?IsoCountry=JP&NumberType=national&PageSize=100')
+                states = {b['status'] for b in bundles['results']}
+                info['bundle'] = next((x for x in ('twilio-approved','provisionally-approved','in-review',
+                    'pending-review','draft','twilio-rejected') if x in states), 'unknown' if states else 'none')
+            except Exception:
+                pass
         info['checked'] = int(time.time())
         _snapshot = info
         count = len(info['numbers']) if info['numbers'] is not None else 'unknown'
-        print('Phone desk check: account=%s domestic=%s japan=%s linked=%d target=%s sms_config=%s' %
-              (info['account'],count,info['japan'],len(info['configured']),bool(target()),bool(app.TWILIO_FROM_NUMBER)),flush=True)
+        print('Phone desk check: account=%s domestic=%s japan=%s linked=%d target=%s sms_config=%s jp_national=%s' %
+              (info['account'],count,info['japan'],len(info['configured']),bool(target()),bool(app.TWILIO_FROM_NUMBER),info['bundle']),flush=True)
 
 
 def connect(app):
@@ -167,7 +174,7 @@ def prompt(url,message):
 def start(app,c,p,now):
     call = p.get('CallSid','')
     source,voice = number(p.get('From')),number(p.get('To'))
-    if (not CALL.fullmatch(call) or p.get('Direction')!='inbound' or not target()
+    if (_snapshot.get('account') in ('suspended','closed') or not CALL.fullmatch(call) or p.get('Direction')!='inbound' or not target()
             or not voice or voice not in _snapshot.get('configured',[]) or voice==target()
             or source in (voice,target()) or _snapshot.get('japan') is False):
         return finish(UNAVAILABLE)
@@ -200,6 +207,8 @@ def result(app,c,row,p):
         if owner(app,c):
             choices += '2'
             message += '折り返しのお電話をご希望の場合は、2番を押してください。'
+    if choices=='1':
+        message = message.removesuffix('を。')+'を押してください。'
     c.execute('UPDATE phone_calls SET stage=?, choice=? WHERE call=?',
               ('menu' if choices else 'missed',choices,row['call']))
     return prompt(origin(app)+ROOT+'choose/'+row['ticket'],message) if choices else finish(UNAVAILABLE)
@@ -269,7 +278,10 @@ def dispatch(app,c,path,p,now):
         return finish()
     if action=='status':
         if number(p.get('To'))==row['caller']:
-            delivery(c,row,p.get('MessageSid',''),p.get('MessageStatus',''))
+            status = p.get('MessageStatus','')
+            delivery(c,row,p.get('MessageSid',''),status)
+            if status in ('failed','undelivered') and row['sms_status']!=status:
+                print('Phone desk SMS delivery needs review',flush=True)
         return None
     if action in ('screen','accept'):
         if row['stage']!='ringing' or number(p.get('To'))!=target() or not target() or now-row['created']>120:
